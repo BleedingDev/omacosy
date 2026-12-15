@@ -54,6 +54,11 @@ if.during-aerospace-startup = false
 run = ['layout floating', 'move-node-to-monitor C49RG9']
 
 [[on-window-detected]]
+if.app-id = 'com.blizzard.worldofwarcraft'
+check-further-callbacks = false
+run = ['layout floating', 'exec-and-forget $HOME/.local/bin/omacosy-helper wow-display sync']
+
+[[on-window-detected]]
 if = 'true'
 run = ['layout floating']
 
@@ -82,8 +87,8 @@ cmd-ctrl-alt-l = 'exec-and-forget $HOME/.local/bin/omacosy-cycle right'
 
 # Move windows (omarchy: Super+Shift+Arrows)
 cmd-ctrl-alt-shift-left = "exec-and-forget $HOME/.local/bin/omacosy-helper zones step-left"
-cmd-ctrl-alt-shift-down = "move-node-to-monitor --focus-follows-window down"
-cmd-ctrl-alt-shift-up = "move-node-to-monitor --focus-follows-window up"
+cmd-ctrl-alt-shift-down = "exec-and-forget $HOME/.local/bin/omacosy-tabs move-monitor down"
+cmd-ctrl-alt-shift-up = "exec-and-forget $HOME/.local/bin/omacosy-tabs move-monitor up"
 cmd-ctrl-alt-shift-right = "exec-and-forget $HOME/.local/bin/omacosy-helper zones step-right"
 
 # Layout (omarchy: Super+T float toggle, Super+G zone toggle, Super+F fullscreen)

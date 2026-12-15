@@ -158,6 +158,8 @@ func defaultHandler(_ scheme: String) -> String? {
 
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "" {
+case "wow-display":
+    runWoWDisplay(Array(args.dropFirst(2)))
 case "zones":
     runZones(Array(args.dropFirst(2)))
 case "pins":

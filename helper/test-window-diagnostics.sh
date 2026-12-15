@@ -16,13 +16,17 @@ cache="$build/module-cache"
 swiftc -O -module-cache-path "$cache" -o "$build/diagnostics-tests" \
   "$repo/helper/test-window-diagnostics.swift" "$repo/helper/window-diagnostics.swift" "$repo/helper/zone-monitor-policy.swift"
 "$build/diagnostics-tests"
+swiftc -O -module-cache-path "$cache" -o "$build/hover-focus-policy-tests" \
+  "$repo/helper/hover-focus-policy.swift" "$repo/helper/hover-focus-policy.test.swift"
+"$build/hover-focus-policy-tests"
 swiftc -O -module-cache-path "$cache" -F /System/Library/PrivateFrameworks -framework DisplayServices \
   -o "$build/omacosy-helper" "$repo/helper/main.swift" "$repo/helper/zones.swift" "$repo/helper/pins.swift" \
-  "$repo/helper/zone-monitor-policy.swift" "$repo/helper/window-diagnostics.swift"
+  "$repo/helper/zone-monitor-policy.swift" "$repo/helper/window-diagnostics.swift" "$repo/helper/wow-display.swift"
 "$build/omacosy-helper" zones self-test
 "$build/omacosy-helper" pins self-test
+"$build/omacosy-helper" wow-display self-test
 swiftc -O -module-cache-path "$cache" -F /System/Library/PrivateFrameworks -framework SkyLight \
-  -o "$build/omacosy-ffm" "$repo/helper/ffm.swift" "$repo/helper/window-lifecycle.swift" "$repo/helper/window-diagnostics.swift"
+  -o "$build/omacosy-ffm" "$repo/helper/ffm.swift" "$repo/helper/hover-focus-policy.swift" "$repo/helper/native-focus.swift" "$repo/helper/native-tabs.swift" "$repo/helper/window-lifecycle.swift" "$repo/helper/window-diagnostics.swift"
 bash -n "$repo/install.sh"
 # A retained release is only produced when explicitly requested. No live
 # executable, launch agent, configuration or symlink is ever changed here.

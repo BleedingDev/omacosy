@@ -16,26 +16,21 @@ import ApplicationServices
 @_silgen_name("_AXUIElementGetWindow")
 func AXWindowID(_ element: AXUIElement, _ wid: UnsafeMutablePointer<UInt32>) -> AXError
 
-// AeroSpace owns both the focus request and its native acknowledgement.
-// Never activate an application independently of the workspace model.
-var focusProcess: Process?
-func requestHoverFocus(wid: UInt32, completion: @escaping (Bool) -> Void) {
-    guard focusProcess == nil else { completion(false); return }
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/aerospace")
-    process.arguments = ["focus", "--window-id", String(wid), "--no-raise"]
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
-    process.terminationHandler = { child in
+// Focus goes straight to WindowServer's key-window protocol so stock
+// AeroSpace needs no local patch. AeroSpace observes the AX focus change
+// and updates its own workspace focus model without raising the window.
+var focusInFlight = false
+func requestHoverFocus(pid: pid_t, wid: UInt32, completion: @escaping (Bool) -> Void) {
+    guard refreshHoverFocusMode() == .automatic else { completion(false); return }
+    guard !focusInFlight else { completion(false); return }
+    focusInFlight = true
+    DispatchQueue.global(qos: .userInteractive).async {
+        let result = noRaiseFocusWindow(pid: pid, wid: wid)
         DispatchQueue.main.async {
-            guard focusProcess === child else { return }
-            focusProcess = nil
-            completion(child.terminationStatus == 0)
+            focusInFlight = false
+            completion(result == .success)
         }
     }
-    focusProcess = process
-    do { try process.run() }
-    catch { focusProcess = nil; completion(false) }
 }
 
 // Apps that hover must never focus (omarchy's JetBrains-style
@@ -83,6 +78,7 @@ func fullscreenBackdrop(_ owner: String, _ layer: Int, _ rect: CGRect,
               let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame == rect,
               let pid = candidate["kCGWindowOwnerPID"] as? pid_t,
               let wid = candidate["kCGWindowNumber"] as? UInt32 else { continue }
+        guard HoverFocusMode.forApplication(bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier) == .automatic else { continue }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         var value: CFTypeRef?
@@ -109,6 +105,7 @@ func windowCandidates() -> [Cand] {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
         kCGNullWindowID) as? [[String: Any]] else { return [] }
     let screens = displayBounds()
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     // The ordinary windows, collected first because the overlay test below
     // asks whether something in FRONT of them wraps one, and the list runs
     // front to back.
@@ -233,7 +230,11 @@ func windowCandidates() -> [Cand] {
         //
         // Same-app is deliberately excluded: an app drawing a shade over
         // its own window is doing it on purpose, and blocking is right.
-        if blocking, owner != "Dock", screens.contains(where: { scr in
+        // A full-display window of the *frontmost* app is real UI, not a
+        // transparent decoration: Flameshot's raised capture overlay lives at
+        // a key-window level above layer 0 and must block hover focus rather
+        // than letting it tunnel through to the window being screenshotted.
+        if blocking, owner != "Dock", pid != frontPid, screens.contains(where: { scr in
             let i = rect.intersection(scr)
             return !i.isNull && i.width * i.height >= scr.width * scr.height * 0.95
         }) { continue }
@@ -286,6 +287,20 @@ func dbg(_ m: String) {
 // "glide into a window and rest" must still confirm ~100ms later.
 let overlayFlag = "/tmp/omacosy-overlay-active-\(getuid())"
 
+var hoverFocusMode: HoverFocusMode?
+@discardableResult
+func refreshHoverFocusMode() -> HoverFocusMode {
+    let front = NSWorkspace.shared.frontmostApplication
+    let mode = HoverFocusMode.forApplication(bundleID: front?.bundleIdentifier)
+    if mode != hoverFocusMode {
+        hoverFocusMode = mode
+        WindowDiagnostics.shared.record("ffm.mode", [
+            "mode": mode.rawValue, "front_pid": Int(front?.processIdentifier ?? -1),
+            "bundle_id": front?.bundleIdentifier ?? ""])
+    }
+    return mode
+}
+
 // OmniWM has its own focus-follows-mouse, and the two fight. launchd
 // starts this agent at every login whichever manager runs, so it stands
 // down by itself while OmniWM runs, however it was started.
@@ -302,6 +317,11 @@ func omniwmRunning() -> Bool {
 }
 
 func process(confirmed: Bool) {
+    guard refreshHoverFocusMode() == .automatic else {
+        pendingKey = ""
+        dwellWork?.cancel()
+        return
+    }
     if omniwmRunning() {
         pendingKey = ""
         dwellWork?.cancel()
@@ -354,13 +374,13 @@ func process(confirmed: Bool) {
     }
     if confirmed, hit.key == pendingKey {
         pendingKey = ""
-        guard focusProcess == nil else { return }
+        guard !focusInFlight else { return }
         let focusID = UUID().uuidString
         WindowDiagnostics.shared.record("ffm.focus.begin", [
             "focus_request": focusID, "id": Int(hit.wid), "pid": Int(hit.pid),
             "front_pid": Int(frontPid), "cursor": [e.location.x, e.location.y],
             "target_frame": diagnosticRect(hit.rect), "stack": diagnosticNativeStack()])
-        requestHoverFocus(wid: hit.wid) { accepted in
+        requestHoverFocus(pid: hit.pid, wid: hit.wid) { accepted in
             WindowDiagnostics.shared.record("ffm.focus.end", [
                 "focus_request": focusID, "id": Int(hit.wid), "pid": Int(hit.pid),
                 "manager_accepted": accepted,
@@ -392,6 +412,7 @@ struct OmacosyWindowAgent {
         app.setActivationPolicy(.prohibited)
         let windowLifecycle = WindowLifecycle()
         windowLifecycle.start()
+        refreshHoverFocusMode()
         var trailingWork: DispatchWorkItem?
         func cancelPendingFocus() {
             pendingKey = ""
@@ -401,7 +422,10 @@ struct OmacosyWindowAgent {
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { cancelPendingFocus() }
+            MainActor.assumeIsolated {
+                cancelPendingFocus()
+                refreshHoverFocusMode()
+            }
         }
         NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { _ in
             cancelPendingFocus()

@@ -4,6 +4,7 @@ import AppKit
 import ApplicationServices
 
 final class WindowLifecycle {
+    let tabTracker = GhosttyTabTracker()
     private var observers: [pid_t: AXObserver] = [:]
     private var windowIDs: [pid_t: [(AXUIElement, UInt32)]] = [:]
     private var pending: DispatchWorkItem?
@@ -11,6 +12,20 @@ final class WindowLifecycle {
     private var monitorCount = NSScreen.screens.count
     private var displayChange: DispatchWorkItem?
     private var foldRequired = false
+    private var gameDisplayChecks: [DispatchWorkItem] = []
+
+    private func restoreGameDisplay() {
+        gameDisplayChecks.forEach { $0.cancel() }
+        gameDisplayChecks = [1.0, 3.0, 8.0].map { delay in
+            let work = DispatchWorkItem { [weak self] in
+                self?.queue.async { [weak self] in
+                    self?.run("omacosy-helper", ["wow-display", "sync"], cause: "display-or-game-activation")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return work
+        }
+    }
 
     private func run(_ command: String, _ args: [String], cause: String) {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.barut.OmniWM").isEmpty else { return }
@@ -33,6 +48,7 @@ final class WindowLifecycle {
     }
 
     private func displaysChanged(forceFold: Bool = false) {
+        restoreGameDisplay()
         let cause = UUID().uuidString
         WindowDiagnostics.shared.record("displays.changed", ["cause": cause, "fold": forceFold,
             "screens": NSScreen.screens.map { ["name": $0.localizedName, "frame_appkit": diagnosticRect($0.frame)] }])
@@ -116,6 +132,11 @@ final class WindowLifecycle {
 
     private func attach(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
+        guard HoverFocusMode.forApplication(bundleID: app.bundleIdentifier) == .automatic else {
+            WindowDiagnostics.shared.record("lifecycle.excluded", ["pid": Int(pid),
+                "bundle_id": app.bundleIdentifier ?? "", "reason": "game-owns-its-windows"])
+            return
+        }
         guard pid != getpid(), observers[pid] == nil, app.activationPolicy == .regular else { return }
         var observer: AXObserver?
         guard AXObserverCreate(pid, { _, element, notification, context in
@@ -135,6 +156,11 @@ final class WindowLifecycle {
                     diagnosticElement = value as! AXUIElement
                     _ = AXWindowID(diagnosticElement, &id)
                 }
+            }
+            if name == kAXWindowCreatedNotification || name == kAXFocusedWindowChangedNotification || name == kAXMainWindowChangedNotification {
+                lifecycle.tabTracker.observe(pid: pid)
+            } else if name == kAXUIElementDestroyedNotification && id != 0 {
+                lifecycle.tabTracker.forget(pid: pid, wid: id)
             }
             let cause = UUID().uuidString
             if name != kAXTitleChangedNotification {
@@ -169,6 +195,7 @@ final class WindowLifecycle {
         // An app with no windows is still starting; its AX creation event
         // will schedule layout when there is actually something to manage.
         if subscribeWindows(pid) { changed(pid: pid, reason: "attach-existing-windows") }
+        tabTracker.observe(pid: pid)
     }
 
     func start() {
@@ -192,7 +219,10 @@ final class WindowLifecycle {
                         "pid": Int(app.processIdentifier), "app": app.bundleIdentifier ?? "unknown",
                         "stack": diagnosticNativeStack()])
                     self?.attach(app)
-                    if event == NSWorkspace.didActivateApplicationNotification {
+                    self?.tabTracker.observe(pid: app.processIdentifier)
+                    if app.bundleIdentifier == "com.blizzard.worldofwarcraft" { self?.restoreGameDisplay() }
+                    if event == NSWorkspace.didActivateApplicationNotification,
+                       HoverFocusMode.forApplication(bundleID: app.bundleIdentifier) == .automatic {
                         self?.publishMetadata(AXUIElementCreateApplication(app.processIdentifier), focused: true)
                     }
                 }
@@ -204,6 +234,7 @@ final class WindowLifecycle {
                 CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
             }
             self.windowIDs.removeValue(forKey: app.processIdentifier)
+            if app.bundleIdentifier == "com.mitchellh.ghostty" { self.tabTracker.reset() }
             self.changed(pid: app.processIdentifier, reason: "application-terminated")
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
@@ -211,6 +242,7 @@ final class WindowLifecycle {
             self?.displaysChanged()
         }
         WindowDiagnostics.shared.record("lifecycle.start", ["stack": diagnosticNativeStack()])
+        restoreGameDisplay()
         changed(pid: 0, reason: "agent-start")
     }
 }

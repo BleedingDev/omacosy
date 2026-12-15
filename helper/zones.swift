@@ -514,7 +514,8 @@ func runZones(_ args: [String]) {
             "callback_previous_workspace": ProcessInfo.processInfo.environment["AEROSPACE_PREV_WORKSPACE"] ?? ""])
         // Resolve AX once. Nothing is moved while enumerating application windows.
         var axWindows: [Int: AXUIElement] = [:]
-        for pid in Set(rows.compactMap { $0["app-pid"] as? Int }) {
+        let managedRows = rows.filter { $0["app-bundle-id"] as? String != "com.blizzard.worldofwarcraft" }
+        for pid in Set(managedRows.compactMap { $0["app-pid"] as? Int }) {
             let app = AXUIElementCreateApplication(pid_t(pid))
             AXUIElementSetMessagingTimeout(app, 0.3)
             for w in zoneAttribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {

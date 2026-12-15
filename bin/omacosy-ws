@@ -54,7 +54,15 @@ case "$op" in
     ;;
   move)
     ws="$(pick "$mon" "$slot")"
-    [ -n "$ws" ] && { "$A" move-node-to-workspace --focus-follows-window "$ws"; moved; }
+    if [ -n "$ws" ]; then
+      wid="$("$A" list-windows --focused --format '%{window-id}' 2>/dev/null | head -1 || true)"
+      if [ -n "$wid" ] && [ -x "$HOME/.local/bin/omacosy-tabs" ]; then
+        "$HOME/.local/bin/omacosy-tabs" move-follow "$wid" "$ws"
+      else
+        "$A" move-node-to-workspace --focus-follows-window "$ws"
+      fi
+      moved
+    fi
     ;;
   next | prev) # cycle within the workspaces that BELONG to this monitor
     # `aerospace workspace next` walks every workspace on the machine, so
@@ -97,7 +105,12 @@ case "$op" in
     ws="$(pick "$other" "$s")"
     [ -n "$ws" ] || exit 0
     "$A" list-windows --workspace "$cur" --format '%{window-id}' | while read -r wid; do
-      [ -n "$wid" ] && "$A" move-node-to-workspace --window-id "$wid" "$ws"
+      [ -n "$wid" ] || continue
+      if [ -x "$HOME/.local/bin/omacosy-tabs" ]; then
+        "$HOME/.local/bin/omacosy-tabs" move-window "$wid" "$ws" || true
+      else
+        "$A" move-node-to-workspace --window-id "$wid" "$ws"
+      fi
     done
     moved
     "$A" workspace "$ws"
@@ -108,6 +121,14 @@ case "$op" in
     other="$("$A" list-monitors --format '%{monitor-id}' | grep -vx "$mon" | head -1 || true)"
     [ -n "$other" ] || exit 0
     ws="$(pick "$other" "$s")"
-    [ -n "$ws" ] && { "$A" move-node-to-workspace --focus-follows-window "$ws"; moved; }
+    if [ -n "$ws" ]; then
+      wid="$("$A" list-windows --focused --format '%{window-id}' 2>/dev/null | head -1 || true)"
+      if [ -n "$wid" ] && [ -x "$HOME/.local/bin/omacosy-tabs" ]; then
+        "$HOME/.local/bin/omacosy-tabs" move-follow "$wid" "$ws"
+      else
+        "$A" move-node-to-workspace --focus-follows-window "$ws"
+      fi
+      moved
+    fi
     ;;
 esac

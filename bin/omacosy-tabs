@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Keep native Ghostty tab groups on one workspace while AeroSpace stays stock.
+# Membership is tracked by omacosy-ffm in ghostty-tab-members; destinations
+# are recorded here so a newly selected tab adopts its group's workspace.
+set -euo pipefail
+A="$(command -v aerospace || echo /opt/homebrew/bin/aerospace)"
+STATE="$HOME/.local/state/omacosy"
+members_file="$STATE/ghostty-tab-members"
+dest_file="$STATE/ghostty-tab-destinations"
+
+group_for() {
+  [ -n "${1:-}" ] && [ -f "$members_file" ] || return 0
+  awk -v w="$1" '$1 == w { print tolower($2); exit }' "$members_file"
+}
+members_for() {
+  [ -n "${1:-}" ] && [ -f "$members_file" ] || return 0
+  awk -v g="$1" 'tolower($2) == g { print $1 }' "$members_file"
+}
+set_destination() { # uuid workspace
+  local uuid="${1:-}" ws="${2:-}" tmp
+  [ -n "$uuid" ] && [ -n "$ws" ] || return 0
+  mkdir -p "$STATE"
+  tmp="$dest_file.tmp.$$"
+  {
+    if [ -f "$dest_file" ]; then awk -v g="$uuid" 'tolower($1) != g' "$dest_file"; fi
+    printf '%s %s\n' "$uuid" "$ws"
+  } > "$tmp"
+  mv "$tmp" "$dest_file"
+}
+move_follow() { # focused-window-id workspace
+  local wid="$1" ws="$2" uuid m
+  uuid="$(group_for "$wid")"
+  if [ -n "$uuid" ]; then
+    while read -r m; do
+      [ -n "$m" ] || continue
+      [ "$m" = "$wid" ] && continue
+      "$A" move-node-to-workspace --window-id "$m" "$ws" >/dev/null 2>&1 || true
+    done < <(members_for "$uuid")
+  fi
+  "$A" move-node-to-workspace --focus-follows-window --window-id "$wid" "$ws"
+  set_destination "$uuid" "$ws"
+}
+move_plain() { # window-id workspace (does not move focus)
+  local wid="$1" ws="$2" uuid m
+  uuid="$(group_for "$wid")"
+  if [ -n "$uuid" ]; then
+    while read -r m; do
+      [ -n "$m" ] || continue
+      "$A" move-node-to-workspace --window-id "$m" "$ws" >/dev/null 2>&1 || true
+    done < <(members_for "$uuid")
+  fi
+  "$A" move-node-to-workspace --window-id "$wid" "$ws" >/dev/null 2>&1 || true
+  set_destination "$uuid" "$ws"
+}
+move_monitor() { # up|down
+  local dir="${1:?}" wid uuid ws m
+  wid="$("$A" list-windows --focused --format '%{window-id}' 2>/dev/null | head -1 || true)"
+  [ -n "$wid" ] || exit 0
+  uuid="$(group_for "$wid")"
+  "$A" move-node-to-monitor --focus-follows-window "$dir"
+  ws="$("$A" list-windows --all --format '%{window-id}|%{workspace}' 2>/dev/null \
+    | awk -F'|' -v w="$wid" '$1 == w { print $2; exit }')"
+  [ -n "$ws" ] || exit 0
+  if [ -n "$uuid" ]; then
+    while read -r m; do
+      [ -n "$m" ] || continue
+      [ "$m" = "$wid" ] && continue
+      "$A" move-node-to-workspace --window-id "$m" "$ws" >/dev/null 2>&1 || true
+    done < <(members_for "$uuid")
+    set_destination "$uuid" "$ws"
+  fi
+}
+
+case "${1:-}" in
+  move-follow) shift; move_follow "${1:?window id}" "${2:?workspace}" ;;
+  move-window) shift; move_plain "${1:?window id}" "${2:?workspace}" ;;
+  move-monitor) shift; move_monitor "${1:?direction}" ;;
+  set-destination) shift; set_destination "$(group_for "${1:-}")" "${2:-}" ;;
+  members) shift; members_for "$(group_for "${1:-}")" ;;
+  *) echo "usage: omacosy-tabs move-follow <wid> <workspace> | move-window <wid> <workspace> | move-monitor up|down | members <wid>" >&2; exit 2 ;;
+esac
