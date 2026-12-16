@@ -29,7 +29,12 @@ final class WindowLifecycle {
     }
 
     private func run(_ command: String, _ args: [String], cause: String) {
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.barut.OmniWM").isEmpty else { return }
+        // Under OmniWM the zone helper now speaks the OmniWM IPC backend;
+        // AeroSpace-only maintenance (workspace fold, WoW workspace moves)
+        // stays stood down.
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.barut.OmniWM").isEmpty {
+            guard command == "omacosy-helper", args.first == "zones" else { return }
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: NSHomeDirectory() + "/.local/bin/" + command)
         p.arguments = args

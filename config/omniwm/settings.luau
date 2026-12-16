@@ -40,25 +40,26 @@ local settings: OmniWMSettings = {
             top = 0.0,
         },
     },
-    -- 2/3 first tile, 1/3 second: the main window stays the large one on
-    -- every split. cycle-size (- / =) still walks the 0.6 / 1.0 / 1.4 presets.
+    -- Normal windows are placed by the zones helper (quarter-half-quarter
+    -- by default: center main spans slots 2-3 of 4, sides are quarter
+    -- stacks). These tiling defaults only affect the brief tiled state
+    -- before the helper floats a newly created window.
     dwindle = {
-        defaultSplitRatio = 4.0 / 3.0,
+        defaultSplitRatio = 1.0,
         moveToRootStable = true,
         singleWindowFit = "fill",
         smartSplit = false,
         splitWidthMultiplier = 1.4,
         useGlobalGaps = true,
     },
-    -- Also tuned for the 49" display: Niri columns start at 2/3 and the
-    -- size cycle walks thirds / half / 2/3 instead of a fixed half.
+    -- Niri stays available as the alternate layout; neutral defaults.
     niri = {
         visibleContainerCount = 2,
         infiniteLoop = false,
         centerFocusedColumn = "never",
         alwaysCenterSingleColumn = false,
         singleWindowFit = "fill",
-        defaultContainerPrimarySpan = 2.0 / 3.0,
+        defaultContainerPrimarySpan = 0.5,
         containerPrimarySpanPresets = { 1.0 / 3.0, 0.5, 2.0 / 3.0 },
         resizeStepPercent = 5,
     },

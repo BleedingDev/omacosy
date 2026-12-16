@@ -127,6 +127,53 @@ static int usage(void)
 	return 3;
 }
 
+static char* omni_opaque_for_window_id(omniwm* c, int raw_id)
+{
+	char* r = omniwm_request(c, "query", "{\"name\":\"windows\",\"selectors\":{},\"fields\":[]}");
+	if (!r) return NULL;
+	char* out = NULL;
+	yyjson_doc* d = yyjson_read(r, strlen(r), 0);
+	if (d) {
+		yyjson_val* list = yyjson_obj_get(omniwm_payload_of(d), "windows");
+		size_t i, n; yyjson_val* w;
+		yyjson_arr_foreach(list, i, n, w) {
+			if ((int)yyjson_get_num(yyjson_obj_get(w, "windowId")) == raw_id) {
+				const char* id = yyjson_get_str(yyjson_obj_get(w, "id"));
+				if (id) { out = strdup(id); break; }
+			}
+		}
+		yyjson_doc_free(d);
+	}
+	free(r);
+	return out;
+}
+
+int oc_omni_window_action(omniwm* c, const char* action, int raw_id, const char* workspace)
+{
+	char* opaque = omni_opaque_for_window_id(c, raw_id);
+	if (!opaque) return 1;
+	char payload[1024];
+	if (workspace) {
+		snprintf(payload, sizeof payload,
+			"{\"name\":\"%s\",\"windowId\":\"%s\",\"workspaceTarget\":{\"kind\":\"raw-id\",\"value\":\"%s\"}}",
+			action, opaque, workspace);
+	} else {
+		snprintf(payload, sizeof payload, "{\"name\":\"%s\",\"windowId\":\"%s\"}", action, opaque);
+	}
+	char* r = omniwm_request(c, "window", payload);
+	bool ok = false;
+	if (r) {
+		yyjson_doc* rd = yyjson_read(r, strlen(r), 0);
+		if (rd) {
+			ok = yyjson_get_bool(yyjson_obj_get(yyjson_doc_get_root(rd), "ok"));
+			yyjson_doc_free(rd);
+		}
+	}
+	free(r);
+	free(opaque);
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
 	if (argc < 2) return usage();
@@ -175,6 +222,10 @@ int main(int argc, char** argv)
 		snprintf(payload, sizeof payload, "{\"name\":\"%s\",\"selectors\":{},\"fields\":[%s]}", argv[2], fields);
 		char* r = omniwm_request(c, "query", payload);
 		if (r) { puts(r); free(r); } else rc = 1;
+	} else if (!strcmp(op, "toggle-floating") && argc > 2) {
+		rc = oc_omni_window_action(c, "toggle-floating", atoi(argv[2]), NULL);
+	} else if (!strcmp(op, "move-window-to-workspace") && argc > 3) {
+		rc = oc_omni_window_action(c, "move-to-workspace", atoi(argv[2]), argv[3]);
 	} else if (!strcmp(op, "slot") && argc > 2) {
 		// Super+N semantics: slot N of the display under the CURSOR —
 		// the aerospace-era translation OmniWM's name-global hotkeys

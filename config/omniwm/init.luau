@@ -70,3 +70,10 @@ end, {
     filter = { bundleId = "com.blizzard.worldofwarcraft" },
     reads = { "windows", "monitors", "workspaces", "frames", "details" },
 })
+
+-- Each workspace switch re-runs the zones helper against the now-visible
+-- workspace: OmniWM reapplies remembered floating frames when a workspace
+-- is activated, and the helper immediately restores the zone frames.
+omniwm.on("workspace.active", function(e)
+    omniwm.launch({ "/bin/sh", "-c", "exec \"$HOME/.local/bin/omacosy-helper\" zones sync >/dev/null 2>&1" })
+end, { reads = {} })

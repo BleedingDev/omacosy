@@ -51,7 +51,141 @@ private struct ZoneState: Codable {
     var windows: [String: ZonePlacement] = [:]
 }
 
+private func zoneOmniwmActive() -> Bool {
+    !NSRunningApplication.runningApplications(withBundleIdentifier: "com.barut.OmniWM").isEmpty
+}
+
+private func zoneOmniBinary() -> String {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/omacosy-omni").path
+}
+
+private func zoneOmniRun(_ args: [String], timeout: TimeInterval = 2) throws -> Data {
+    let p = Process(), out = Pipe(), err = Pipe()
+    p.executableURL = URL(fileURLWithPath: zoneOmniBinary())
+    p.arguments = args
+    p.standardOutput = out
+    p.standardError = err
+    try p.run()
+    let limit = Date().addingTimeInterval(timeout)
+    while p.isRunning && Date() < limit { Thread.sleep(forTimeInterval: 0.01) }
+    if p.isRunning { p.terminate(); throw NSError(domain: "zones: OmniWM timeout", code: 1) }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    guard p.terminationStatus == 0 else {
+        let reason = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        throw NSError(domain: "zones: OmniWM \(args.joined(separator: " ")): \(reason)", code: Int(p.terminationStatus))
+    }
+    return data
+}
+
+private func zoneOmniPayload(_ query: String) throws -> [String: Any] {
+    let data = try zoneOmniRun(["query", query])
+    guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          (root["ok"] as? Bool) == true,
+          let result = root["result"] as? [String: Any],
+          let payload = result["payload"] as? [String: Any] else {
+        throw NSError(domain: "zones: invalid OmniWM query response (\(query))", code: 1)
+    }
+    return payload
+}
+
+private var zoneOmniWindowsCache: [[String: Any]]?
+private var zoneOmniDisplaysCache: [[String: Any]]?
+
+private func zoneOmniInvalidateCache() {
+    zoneOmniWindowsCache = nil
+}
+
+private func zoneOmniWindows(useCache: Bool = true) throws -> [[String: Any]] {
+    if useCache, let cached = zoneOmniWindowsCache { return cached }
+    let windows = try zoneOmniPayload("windows")["windows"] as? [[String: Any]] ?? []
+    if useCache { zoneOmniWindowsCache = windows }
+    return windows
+}
+
+private func zoneOmniDisplays() throws -> [[String: Any]] {
+    if let cached = zoneOmniDisplaysCache { return cached }
+    let displays = try zoneOmniPayload("displays")["displays"] as? [[String: Any]] ?? []
+    zoneOmniDisplaysCache = displays
+    return displays
+}
+
+private func zoneOmniRow(_ window: [String: Any]) -> [String: Any] {
+    let app = window["app"] as? [String: Any] ?? [:]
+    let display = window["display"] as? [String: Any] ?? [:]
+    let workspace = window["workspace"] as? [String: Any] ?? [:]
+    let mode = window["mode"] as? String ?? ""
+    let fullscreen = window["isFullscreen"] as? Bool ?? false
+    let layout = mode == "floating" ? "floating" : (fullscreen ? "macos_native_fullscreen" : "tiling")
+    return [
+        "window-id": window["windowId"] as? Int ?? 0,
+        "app-bundle-id": app["bundleId"] as? String ?? "",
+        "app-pid": window["pid"] as? Int ?? 0,
+        "workspace": workspace["rawName"] as? String ?? "",
+        "window-layout": layout,
+        "monitor-name": display["name"] as? String ?? "",
+        "app-name": app["name"] as? String ?? "",
+        "window-title": window["title"] as? String ?? "",
+    ]
+}
+
+private func zoneOmniRows(_ args: [String]) throws -> [[String: Any]] {
+    if args.first == "list-windows" {
+        if args.contains("--focused") {
+            let focused = (try zoneOmniWindows(useCache: false).first { ($0["isFocused"] as? Bool) == true }).map(zoneOmniRow)
+            return focused.map { [$0] } ?? []
+        }
+        return try zoneOmniWindows().map(zoneOmniRow)
+    }
+    if args.first == "list-workspaces" {
+        let displays = try zoneOmniDisplays()
+        var rows: [[String: Any]] = []
+        for display in displays {
+            guard let workspace = display["activeWorkspace"] as? [String: Any],
+                  let raw = workspace["rawName"] as? String,
+                  let name = display["name"] as? String else { continue }
+            rows.append(["workspace": raw, "monitor-name": name])
+        }
+        return rows
+    }
+    throw NSError(domain: "zones: unsupported OmniWM query \(args.joined(separator: " "))", code: 1)
+}
+
+private func zoneOmniFloat(windowID: Int) throws -> String {
+    let windows = try zoneOmniWindows(useCache: false)
+    if let match = windows.first(where: { ($0["windowId"] as? Int) == windowID }) {
+        if (match["mode"] as? String) == "floating" { return "" }
+    }
+    _ = try zoneOmniRun(["toggle-floating", String(windowID)])
+    zoneOmniInvalidateCache()
+    // Let OmniWM finish dropping the window from its tiling tree before
+    // AX writes land on the new floating frame.
+    Thread.sleep(forTimeInterval: 0.06)
+    return ""
+}
+
+private func zoneOmniMove(windowID: Int, destination: String) throws -> String {
+    _ = try zoneOmniRun(["move-window-to-workspace", String(windowID), destination])
+    zoneOmniInvalidateCache()
+    return ""
+}
+
 private func zoneCommand(_ args: [String]) throws -> String {
+    if zoneOmniwmActive() {
+        if args == ["list-workspaces", "--focused"] {
+            let payload = try zoneOmniPayload("active-workspace")
+            return ((payload["workspace"] as? [String: Any])?["rawName"] as? String) ?? ""
+        }
+        if args.count >= 4, args[0] == "list-windows", args[1] == "--focused", args.last == "%{workspace}" {
+            let focused = try zoneOmniWindows(useCache: false).first { ($0["isFocused"] as? Bool) == true }
+            return ((focused?["workspace"] as? [String: Any])?["rawName"] as? String) ?? ""
+        }
+        if args.count >= 4, args[0] == "layout", args[1] == "--window-id", args[3] == "floating" {
+            return try zoneOmniFloat(windowID: Int(args[2]) ?? 0)
+        }
+        if args.count >= 4, args[0] == "move-node-to-workspace", args[1] == "--window-id" {
+            return try zoneOmniMove(windowID: Int(args[2]) ?? 0, destination: args[3])
+        }
+    }
     let p = Process(), out = Pipe(), err = Pipe()
     let commandID = UUID().uuidString
     let started = ProcessInfo.processInfo.systemUptime
@@ -77,6 +211,7 @@ private func zoneCommand(_ args: [String]) throws -> String {
 }
 
 private func zoneRows(_ args: [String]) throws -> [[String: Any]] {
+    if zoneOmniwmActive() { return try zoneOmniRows(args) }
     let text = try zoneCommand(args + ["--json"])
     guard let data = text.data(using: .utf8),
           let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]

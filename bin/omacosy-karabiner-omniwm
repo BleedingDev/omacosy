@@ -97,16 +97,30 @@ rules = slot_rules + [
     # the last two windows
     rule("cycle windows next", "tab", ALT, cmd=f"{home}/.local/bin/omacosy-cycle next"),
     rule("cycle windows prev", "tab", ALT_SHIFT, cmd=f"{home}/.local/bin/omacosy-cycle prev"),
-    # J/K walk displays like AeroSpace's focus-monitor; H/L stay window
-    # focus (omacosy-cycle) on the Super layer
+    # Focus layer, matching the AeroSpace template: H/L cycle windows,
+    # J/K (and up/down arrows) walk displays.
+    rule("focus window left", "h", SUPER, cmd=f"{home}/.local/bin/omacosy-cycle left"),
+    rule("focus window right", "l", SUPER, cmd=f"{home}/.local/bin/omacosy-cycle right"),
+    rule("focus window left arrow", "left_arrow", SUPER, cmd=f"{home}/.local/bin/omacosy-cycle left"),
+    rule("focus window right arrow", "right_arrow", SUPER, cmd=f"{home}/.local/bin/omacosy-cycle right"),
     rule("focus monitor down", "j", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor next"),
     rule("focus monitor up", "k", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor prev"),
-    # AeroSpace's move layer: H/L swap within the workspace, J/K send the
-    # window to the other display (resolved from the arrangement)
-    rule("move window left", "h", SHIFT, cmd="/opt/homebrew/bin/omniwmctl command move left"),
-    rule("move window right", "l", SHIFT, cmd="/opt/homebrew/bin/omniwmctl command move right"),
+    rule("focus monitor down arrow", "down_arrow", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor next"),
+    rule("focus monitor up arrow", "up_arrow", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor prev"),
+    # Move layer: zone steps on the arrows, other display on J/K/up/down.
+    rule("zone step left", "left_arrow", SHIFT, cmd=f"{home}/.local/bin/omacosy-helper zones step-left"),
+    rule("zone step right", "right_arrow", SHIFT, cmd=f"{home}/.local/bin/omacosy-helper zones step-right"),
+    rule("move window to monitor down arrow", "down_arrow", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor down"),
+    rule("move window to monitor up arrow", "up_arrow", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor up"),
     rule("move window to monitor down", "j", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor down"),
     rule("move window to monitor up", "k", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor up"),
+    # AeroSpace zone chords that OmniWM has no action for.
+    rule("zone free", "t", SUPER, cmd=f"{home}/.local/bin/omacosy-helper zones free"),
+    rule("zone toggle", "g", SUPER, cmd=f"{home}/.local/bin/omacosy-helper zones toggle"),
+    rule("zone maximize", "f", SUPER, cmd=f"{home}/.local/bin/omacosy-helper zones maximize"),
+    rule("zone thirds", "minus", SUPER, cmd=f"{home}/.local/bin/omacosy-helper zones thirds"),
+    rule("zone half", "equal", SUPER, cmd=f"{home}/.local/bin/omacosy-helper zones half"),
+    rule("zone sync", "r", SUPER, cmd=f"{home}/.local/bin/omacosy-helper zones sync"),
     # a new Finder window per press, through the same spawn lock and
     # preselect as the terminal; `open -a Finder` only raises one
     rule("files", "f", SHIFT, cmd=f"{home}/.local/bin/omacosy-finder-window"),
