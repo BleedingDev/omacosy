@@ -379,7 +379,6 @@ func nerdFont(_ face: String, _ size: CGFloat) -> NSFont {
 // the workspace set, the visible one, the notch — belongs to the surface.
 final class Model {
     var focused = "" // globally focused workspace
-    var soleApp: [String: String] = [:] // ws -> app name, when it holds exactly one
     var occupied: Set<String> = []
     var frontApp = ""
     var media = Media()
@@ -405,6 +404,23 @@ struct WindowTitle: Equatable {
         default: return false
         }
     }
+}
+
+// OmniWM encodes an opaque window id as base64url("session:pid:windowId")
+// with an `ow_` prefix. The trailing component is the CGWindowID the bar
+// uses for title rows, Ghostty tab tracking and click-to-focus.
+func rawWindowID(fromOpaque value: String) -> Int? {
+    var encoded = value
+    if encoded.hasPrefix("ow_") { encoded.removeFirst(3) }
+    encoded = encoded
+        .replacingOccurrences(of: "-", with: "+")
+        .replacingOccurrences(of: "_", with: "/")
+    while encoded.count % 4 != 0 { encoded.append("=") }
+    guard let data = Data(base64Encoded: encoded),
+          let decoded = String(data: data, encoding: .utf8),
+          let last = decoded.split(separator: ":").last,
+          let id = Int(last) else { return nil }
+    return id
 }
 
 // Standalone windows retain stable ID order. Native Ghostty tabs come from
@@ -498,6 +514,9 @@ func refreshNativeTitles() {
 let rebuildQueue = DispatchQueue(label: "com.omacosy.bar.rebuild")
 var windowTitleRefreshRunning = false
 func refreshWindowTitles() {
+    // Under OmniWM titles come from omniwmSnapshot() and the workspace-bar
+    // watch; AeroSpace is not driving workspaces there.
+    if omniwmActive() { return }
     guard !windowTitleRefreshRunning else { return }
     windowTitleRefreshRunning = true
     rebuildQueue.async {
@@ -537,9 +556,11 @@ var palette = loadPalette()
 // frame has to travel.
 struct Snapshot {
     var perMonitor: [String: (workspaces: [String], visible: String)] = [:]
-    var soleApp: [String: String] = [:]
     var occupied: Set<String> = []
     var focused = "" // omniwm only — under aerospace the fast path owns it
+    var windowTitles: [WindowTitle]? = nil // omniwm only
+    var focusedWindowID: Int? = nil // omniwm only
+    var titleRows: [[String: Any]]? = nil // omniwm only
 }
 
 func fetchSnapshot() -> Snapshot {
@@ -569,22 +590,12 @@ func aerospaceSnapshot() -> Snapshot {
         s.perMonitor[id] = (sets[id] ?? [], visible[id] ?? "")
     }
 
-    var sole: [String: String] = [:]
-    var count: [String: Int] = [:]
     for line in aerospace(["list-windows", "--all", "--format",
                            "%{workspace}|%{app-name}|%{window-layout}"]).split(separator: "\n") {
         let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         guard f.count >= 3 else { continue }
         s.occupied.insert(f[0]) // Zone-managed floating windows count as occupied too.
-        guard f[2] != "floating" else { continue }
-        if let existing = sole[f[0]] {
-            if existing != f[1] { count[f[0]] = 2 }
-        } else {
-            sole[f[0]] = f[1]
-            count[f[0]] = 1
-        }
     }
-    s.soleApp = sole.filter { count[$0.key] == 1 }
     if singleDisplay {
         let focused = aerospace(["list-windows", "--focused", "--format", "%{workspace}"])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -632,25 +643,32 @@ func omniwmSnapshot() -> Snapshot {
         s.perMonitor[id] = (sets[id] ?? [], visible[id] ?? "")
     }
 
-    var sole: [String: String] = [:]
-    var count: [String: Int] = [:]
-    if let list = omniQuery("windows", ["--fields", "workspace,app,mode"])?["windows"]
+    if let list = omniQuery("windows",
+                            ["--fields", "window-id,title,app,workspace,mode,is-focused"])?["windows"]
         as? [[String: Any]] {
+        var rows: [[String: Any]] = []
+        var focusedWindowID = 0
         for w in list {
             guard let ws = (w["workspace"] as? [String: Any])?["rawName"] as? String,
-                  let app = (w["app"] as? [String: Any])?["name"] as? String else { continue }
-            // Zone-managed windows are OmniWM floating windows; count them
-            // like the fast workspace-bar stream does.
+                  let app = w["app"] as? [String: Any] else { continue }
             s.occupied.insert(ws)
-            if let existing = sole[ws] {
-                if existing != app { count[ws] = 2 }
-            } else {
-                sole[ws] = app
-                count[ws] = 1
-            }
+            guard let rawID = w["windowId"] as? Int else { continue }
+            let appName = app["name"] as? String ?? ""
+            let bundleId = app["bundleId"] as? String ?? ""
+            let title = w["title"] as? String ?? ""
+            rows.append([
+                "window-id": rawID,
+                "workspace": ws,
+                "app-name": appName,
+                "app-bundle-id": bundleId,
+                "window-title": title,
+            ])
+            if (w["isFocused"] as? Bool) == true { focusedWindowID = rawID }
         }
+        s.titleRows = rows
+        s.windowTitles = workspaceWindowTitles(from: rows, ghosttyTabs: nil)
+        s.focusedWindowID = focusedWindowID
     }
-    s.soleApp = sole.filter { count[$0.key] == 1 }
     return s
 }
 
@@ -673,11 +691,23 @@ func apply(_ s: Snapshot) -> Bool {
         }
     }
     if model.occupied != s.occupied { model.occupied = s.occupied; changed = true }
-    if model.soleApp != s.soleApp { model.soleApp = s.soleApp; changed = true }
     if !s.focused.isEmpty, model.focused != s.focused {
         tlog("focused \(s.focused) (snapshot)")
         model.focused = s.focused
         changed = true
+    }
+    if let rows = s.titleRows { windowTitleRows = rows }
+    if let titles = s.windowTitles, titles != model.windowTitles {
+        model.windowTitles = titles
+        changed = true
+    }
+    if let focusedID = s.focusedWindowID, focusedID != model.focusedWindowID {
+        model.focusedWindowID = focusedID
+        changed = true
+    }
+    if let rows = s.titleRows,
+       rows.contains(where: { ($0["app-bundle-id"] as? String) == "com.mitchellh.ghostty" }) {
+        DispatchQueue.main.async { refreshNativeTitles() }
     }
     return changed
 }
@@ -2902,12 +2932,7 @@ final class BarView: NSView {
                 icon.draw(in: NSRect(x: box.midX - chipIcon / 2, y: (barHeight - chipIcon) / 2,
                                      width: chipIcon, height: chipIcon))
             case .some(.unavailable), .none:
-                if let app = model.soleApp[ws], let icon = appIcon(app) {
-                    icon.draw(in: NSRect(x: box.midX - chipIcon / 2, y: (barHeight - chipIcon) / 2,
-                                         width: chipIcon, height: chipIcon))
-                } else {
-                    draw(surfaces.count == 1 ? ws : String(ws.suffix(1)), chipFont, tint, centeredIn: box)
-                }
+                draw(surfaces.count == 1 ? ws : String(ws.suffix(1)), chipFont, tint, centeredIn: box)
             }
             chipRects.append((ws, slot))
             x += chipBox + chipPad * 2
@@ -3041,6 +3066,9 @@ final class BarView: NSView {
                         tlog(String(format: "native-tab press %.2f ms raise=%d press=%d", ms, raised.rawValue, pressed.rawValue))
                         refreshNativeTitles()
                     }
+                } else if omniwmActive() {
+                    _ = shellOut("\(NSHomeDirectory())/.local/bin/omacosy-omni",
+                                 ["focus-raw", String(target.id)])
                 } else {
                     aerospace(["focus", "--window-id", String(target.id)])
                     aerospace(["move-mouse", "window-lazy-center"])
@@ -3549,24 +3577,33 @@ watch(wsPath, create: true) {
 var omniWatch: Process?
 var omniWatchBuffer = Data()
 
-func omniWorkspaceBarEvent(_ line: Data) {
-    // The workspace-bar channel, not active-workspace: measured 2026-08-29,
-    // active-workspace (and focus) only fire when the FOCUSED WINDOW
-    // changes, so every switch to or from an EMPTY workspace is silent —
-    // OmniWM's own Super+8/9 left the pill frozen. Their bar highlights
-    // empties, so its scene channel fires on every switch, and carries
-    // per-monitor active flags plus each workspace's windows (occupancy
-    // and the sole-app icon come free, no windows query).
+func omniEvent(_ line: Data) {
+    // The workspace-bar channel fires on every switch (including empty
+    // workspaces) and carries per-monitor active flags plus each workspace's
+    // windows now that showFloatingWindows is enabled; the focus channel
+    // updates the highlighted title without waiting for a slow snapshot.
     guard let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-          root["channel"] as? String == "workspace-bar",
-          let payload = (root["result"] as? [String: Any])?["payload"] as? [String: Any],
+          let channel = root["channel"] as? String,
+          let payload = (root["result"] as? [String: Any])?["payload"] as? [String: Any]
+    else { return }
+    if channel == "focus" {
+        let window = payload["window"] as? [String: Any]
+        let raw = (window?["id"] as? String).flatMap { rawWindowID(fromOpaque: $0) } ?? 0
+        if model.focusedWindowID != raw {
+            model.focusedWindowID = raw
+            repaint()
+        }
+        return
+    }
+    guard channel == "workspace-bar",
           let monitors = payload["monitors"] as? [[String: Any]]
     else { return }
     let current = payload["interactionMonitorId"] as? String ?? ""
     let t0 = DispatchTime.now().uptimeNanoseconds
     var changed = false
     var occupied = Set<String>()
-    var sole: [String: String] = [:]
+    var rows: [[String: Any]] = []
+    var focusedWindowID = 0
     var focusedNow = ""
     for m in monitors {
         guard let id = m["id"] as? String,
@@ -3575,12 +3612,26 @@ func omniWorkspaceBarEvent(_ line: Data) {
         for w in list {
             guard let name = w["rawName"] as? String else { continue }
             if (w["isFocused"] as? Bool) == true { active = name }
-            let wins = ((w["windows"] as? [[String: Any]]) ?? [])
+            let apps = ((w["windows"] as? [[String: Any]]) ?? [])
                 .filter { ($0["appName"] as? String)?.hasPrefix("omacosy") != true }
-            if !wins.isEmpty {
-                occupied.insert(name)
-                let apps = Set(wins.compactMap { $0["appName"] as? String })
-                if apps.count == 1, let app = apps.first { sole[name] = app }
+            if !apps.isEmpty { occupied.insert(name) }
+            for app in apps {
+                let appName = app["appName"] as? String ?? ""
+                let bundleId = app["bundleId"] as? String ?? ""
+                let wins = (app["allWindows"] as? [[String: Any]]) ?? []
+                for win in wins {
+                    guard let opaque = win["id"] as? String,
+                          let raw = rawWindowID(fromOpaque: opaque) else { continue }
+                    let title = win["title"] as? String ?? ""
+                    rows.append([
+                        "window-id": raw,
+                        "workspace": name,
+                        "app-name": appName,
+                        "app-bundle-id": bundleId,
+                        "window-title": title,
+                    ])
+                    if (win["isFocused"] as? Bool) == true { focusedWindowID = raw }
+                }
             }
         }
         guard !active.isEmpty else { continue }
@@ -3590,9 +3641,18 @@ func omniWorkspaceBarEvent(_ line: Data) {
             changed = true
         }
     }
-    if !focusedNow.isEmpty, model.focused != focusedNow { model.focused = focusedNow; changed = true }
     if model.occupied != occupied { model.occupied = occupied; changed = true }
-    if model.soleApp != sole { model.soleApp = sole; changed = true }
+    windowTitleRows = rows
+    let titles = workspaceWindowTitles(from: rows, ghosttyTabs: nil)
+    if titles != model.windowTitles { model.windowTitles = titles; changed = true }
+    if model.focusedWindowID != focusedWindowID {
+        model.focusedWindowID = focusedWindowID
+        changed = true
+    }
+    if rows.contains(where: { ($0["app-bundle-id"] as? String) == "com.mitchellh.ghostty" }) {
+        DispatchQueue.main.async { refreshNativeTitles() }
+    }
+    if !focusedNow.isEmpty, model.focused != focusedNow { model.focused = focusedNow; changed = true }
     guard changed else { return }
     repaint()
     kickVisibility()
@@ -3625,7 +3685,7 @@ func startOmniWatch() {
 func spawnOmniWatch() {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: omniwmctlBin)
-    p.arguments = ["watch", "workspace-bar", "--exec", "/bin/cat"]
+    p.arguments = ["watch", "workspace-bar,focus", "--exec", "/bin/cat"]
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = FileHandle.nullDevice
@@ -3637,7 +3697,7 @@ func spawnOmniWatch() {
             while let nl = omniWatchBuffer.firstIndex(of: 0x0A) {
                 let line = Data(omniWatchBuffer[omniWatchBuffer.startIndex..<nl])
                 omniWatchBuffer = Data(omniWatchBuffer[omniWatchBuffer.index(after: nl)...])
-                omniWorkspaceBarEvent(line)
+                omniEvent(line)
             }
         }
     }
@@ -3654,7 +3714,7 @@ func spawnOmniWatch() {
     }
     guard (try? p.run()) != nil else { return }
     omniWatch = p
-    tlog("omniwm: watching workspace-bar")
+    tlog("omniwm: watching workspace-bar,focus")
 }
 
 func stopOmniWatch() {

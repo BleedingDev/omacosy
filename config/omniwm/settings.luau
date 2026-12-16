@@ -112,7 +112,10 @@ local settings: OmniWMSettings = {
         reserveLayoutSpace = false,
         revealHoldMilliseconds = 200.0,
         revealModifier = "off",
-        showFloatingWindows = false,
+        -- Zone-managed windows are all OmniWM floating windows; expose
+        -- them in the workspace-bar projection so external consumers
+        -- (omacosy-bar) see occupied workspaces and window titles.
+        showFloatingWindows = true,
         showLabels = true,
         systemStatsButton = false,
         windowLevel = "popup",
