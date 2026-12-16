@@ -19,16 +19,36 @@ func AXWindowID(_ element: AXUIElement, _ wid: UnsafeMutablePointer<UInt32>) -> 
 // Focus goes straight to WindowServer's key-window protocol so stock
 // AeroSpace needs no local patch. AeroSpace observes the AX focus change
 // and updates its own workspace focus model without raising the window.
+// Under OmniWM, native fullscreen windows are the exception: OmniWM
+// deliberately skips its own hover focus while a display shows a macOS
+// fullscreen Space, so ffm asks OmniWM's IPC to focus that window instead.
 var focusInFlight = false
-func requestHoverFocus(pid: pid_t, wid: UInt32, completion: @escaping (Bool) -> Void) {
+func omniwmFocusRawWindow(_ wid: UInt32) -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: NSHomeDirectory() + "/.local/bin/omacosy-omni")
+    p.arguments = ["focus-raw", String(wid)]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return false }
+    p.waitUntilExit()
+    return p.terminationStatus == 0
+}
+
+func requestHoverFocus(pid: pid_t, wid: UInt32, viaOmniWM: Bool = false,
+                       completion: @escaping (Bool) -> Void) {
     guard refreshHoverFocusMode() == .automatic else { completion(false); return }
     guard !focusInFlight else { completion(false); return }
     focusInFlight = true
     DispatchQueue.global(qos: .userInteractive).async {
-        let result = noRaiseFocusWindow(pid: pid, wid: wid)
+        let accepted: Bool
+        if viaOmniWM {
+            accepted = omniwmFocusRawWindow(wid)
+        } else {
+            accepted = noRaiseFocusWindow(pid: pid, wid: wid) == .success
+        }
         DispatchQueue.main.async {
             focusInFlight = false
-            completion(result == .success)
+            completion(accepted)
         }
     }
 }
@@ -303,7 +323,9 @@ func refreshHoverFocusMode() -> HoverFocusMode {
 
 // OmniWM has its own focus-follows-mouse, and the two fight. launchd
 // starts this agent at every login whichever manager runs, so it stands
-// down by itself while OmniWM runs, however it was started.
+// down by itself while OmniWM runs, however it was started. The one
+// exception is a macOS native fullscreen Space: OmniWM skips focus-follows-
+// mouse there, so ffm forwards that hover to OmniWM's own focus IPC.
 let omniwmBundleID = "com.barut.OmniWM"
 // Cached for 0.5 s, as in borders.swift: process() runs up to ~25 times a
 // second while the mouse moves, and the lookup walks every running app.
@@ -316,13 +338,48 @@ func omniwmRunning() -> Bool {
     return omniwmCached
 }
 
+// A window covering a whole display and reporting AXFullScreen is in a
+// macOS native fullscreen Space. OmniWM suppresses focus-follows-mouse on
+// those displays, so ffm handles this one case while OmniWM is running.
+// Cache by window for a short moment: mouse motion can fire at 25 Hz and
+// the AX query should not run on every sample.
+var nativeFullscreenCache: (key: String, result: Bool, until: Date)?
+
+func windowCoversDisplay(_ rect: CGRect, screens: [CGRect]) -> Bool {
+    screens.contains { scr in
+        let i = rect.intersection(scr)
+        return !i.isNull && i.width * i.height >= scr.width * scr.height * 0.99
+    }
+}
+
+func nativeFullscreenWindow(pid: pid_t, wid: UInt32, rect: CGRect, screens: [CGRect]) -> Bool {
+    guard windowCoversDisplay(rect, screens: screens) else { return false }
+    let key = "\(pid):\(wid)"
+    let now = Date()
+    if let cache = nativeFullscreenCache, cache.key == key, cache.until > now {
+        return cache.result
+    }
+    var result = false
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.1)
+    var value: CFTypeRef?
+    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+       let elements = value as? [AXUIElement] {
+        for element in elements {
+            var id: UInt32 = 0
+            guard AXWindowID(element, &id) == .success, id == wid else { continue }
+            var fullscreen: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &fullscreen) == .success,
+               fullscreen as? Bool == true { result = true }
+            break
+        }
+    }
+    nativeFullscreenCache = (key, result, now.addingTimeInterval(0.25))
+    return result
+}
+
 func process(confirmed: Bool) {
     guard refreshHoverFocusMode() == .automatic else {
-        pendingKey = ""
-        dwellWork?.cancel()
-        return
-    }
-    if omniwmRunning() {
         pendingKey = ""
         dwellWork?.cancel()
         return
@@ -345,6 +402,14 @@ func process(confirmed: Bool) {
     guard let e = CGEvent(source: nil) else { return }
     let cands = windowCandidates()
     guard let hit = topWindowUnder(e.location, cands) else {
+        pendingKey = ""
+        dwellWork?.cancel()
+        return
+    }
+    let omniwm = omniwmRunning()
+    let fullscreen = nativeFullscreenWindow(
+        pid: hit.pid, wid: hit.wid, rect: hit.rect, screens: displayBounds())
+    if omniwm && !fullscreen {
         pendingKey = ""
         dwellWork?.cancel()
         return
@@ -380,7 +445,7 @@ func process(confirmed: Bool) {
             "focus_request": focusID, "id": Int(hit.wid), "pid": Int(hit.pid),
             "front_pid": Int(frontPid), "cursor": [e.location.x, e.location.y],
             "target_frame": diagnosticRect(hit.rect), "stack": diagnosticNativeStack()])
-        requestHoverFocus(pid: hit.pid, wid: hit.wid) { accepted in
+        requestHoverFocus(pid: hit.pid, wid: hit.wid, viaOmniWM: omniwm) { accepted in
             WindowDiagnostics.shared.record("ffm.focus.end", [
                 "focus_request": focusID, "id": Int(hit.wid), "pid": Int(hit.pid),
                 "manager_accepted": accepted,

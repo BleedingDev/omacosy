@@ -122,6 +122,7 @@ static int usage(void)
 		"       omacosy-omni leave-fullscreen               (Super+F off, tile settled)\n"
 		"       omacosy-omni slot <1-9> [move]               (cursor display's set)\n"
 		"       omacosy-omni focus-window <window-id>\n"
+		"       omacosy-omni focus-raw <raw-window-id>        (IPC focus, opaque resolved)\n"
 		"       omacosy-omni window-count | wait-window <baseline> [timeout-ms]\n"
 		"       omacosy-omni focused-id | wait-settled <old-id> [timeout-ms]\n");
 	return 3;
@@ -296,6 +297,8 @@ int main(int argc, char** argv)
 		char* r = omniwm_request(c, "window", payload);
 		rc = r && strstr(r, "\"ok\":true") ? 0 : 1;
 		free(r);
+	} else if (!strcmp(op, "focus-raw") && argc > 2) {
+		rc = oc_omni_window_action(c, "focus", atoi(argv[2]), NULL);
 	} else if (!strcmp(op, "window-count")) {
 		int n = omniwm_window_count(c);
 		if (n >= 0) printf("%d\n", n); else rc = 1;

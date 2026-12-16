@@ -114,8 +114,10 @@ private func zoneOmniRow(_ window: [String: Any]) -> [String: Any] {
     let display = window["display"] as? [String: Any] ?? [:]
     let workspace = window["workspace"] as? [String: Any] ?? [:]
     let mode = window["mode"] as? String ?? ""
-    let fullscreen = window["isFullscreen"] as? Bool ?? false
-    let layout = mode == "floating" ? "floating" : (fullscreen ? "macos_native_fullscreen" : "tiling")
+    let fullscreen = (window["layoutReason"] as? String) == "native-fullscreen"
+        || (window["isFullscreen"] as? Bool ?? false)
+    let layout = fullscreen ? "macos_native_fullscreen"
+        : (mode == "floating" ? "floating" : "tiling")
     return [
         "window-id": window["windowId"] as? Int ?? 0,
         "app-bundle-id": app["bundleId"] as? String ?? "",
