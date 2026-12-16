@@ -101,9 +101,12 @@ rules = slot_rules + [
     # focus (omacosy-cycle) on the Super layer
     rule("focus monitor down", "j", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor next"),
     rule("focus monitor up", "k", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor prev"),
-    # move the focused window to the other display and follow it there
-    rule("move window to previous monitor", "h", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor left"),
-    rule("move window to next monitor", "l", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor right"),
+    # AeroSpace's move layer: H/L swap within the workspace, J/K send the
+    # window to the other display (resolved from the arrangement)
+    rule("move window left", "h", SHIFT, cmd="/opt/homebrew/bin/omniwmctl command move left"),
+    rule("move window right", "l", SHIFT, cmd="/opt/homebrew/bin/omniwmctl command move right"),
+    rule("move window to monitor down", "j", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor down"),
+    rule("move window to monitor up", "k", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor up"),
     # a new Finder window per press, through the same spawn lock and
     # preselect as the terminal; `open -a Finder` only raises one
     rule("files", "f", SHIFT, cmd=f"{home}/.local/bin/omacosy-finder-window"),

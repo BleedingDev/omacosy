@@ -537,6 +537,8 @@ local settings: OmniWMSettings = {
         {
             id = "0D8B61DE-0194-4741-9125-3A24DFCB726E",
             name = "11",
+            -- both displays start at slot 1 (AeroSpace's per-monitor numbering)
+            displayName = "1",
             layoutType = "dwindle",
             monitorAssignment = {
                 type = "secondary",

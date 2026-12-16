@@ -110,7 +110,18 @@ if w.get("windowId") is not None: print(w["windowId"])
 ' 2>/dev/null || true)"
   wid="${raw:-}"
   uuid="$(group_for "$wid")"
-  "$OMNI_CTL" command move-to-monitor "$dir" >/dev/null 2>&1 || true
+  # The physical arrangement decides which direction exists (CR9 sits above
+  # the built-in): try the asked direction, then the vertical ones.
+  case "$dir" in
+    left|right) tried="$dir up down" ;;
+    up|down) tried="$dir down up" ;;
+    *) tried="$dir" ;;
+  esac
+  moved=0
+  for d in $tried; do
+    if "$OMNI_CTL" command move-to-monitor "$d" >/dev/null 2>&1; then moved=1; break; fi
+  done
+  [ "$moved" = 1 ] || true
   ws="$("$OMNI_CTL" query windows --focused --fields workspace --format json 2>/dev/null | /usr/bin/python3 -c '
 import json, sys
 try:
