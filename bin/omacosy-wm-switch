@@ -54,9 +54,11 @@ start_aerospace_world() {
 }
 
 stop_aerospace_world() {
-  # ffm and omacosy-gesture are AeroSpace-coupled (SLPS focus fights
-  # OmniWM's native ffm; swipe talks to a dead socket) — park them
-  launchctl bootout "gui/$(id -u)/com.omacosy.ffm" 2>/dev/null || true
+  # omacosy-gesture is AeroSpace-coupled (swipe talks to a dead socket);
+  # it is parked here and restarted with the OmniWM config below.
+  # omacosy-ffm stays resident: its SLPS focus path already stands down
+  # while OmniWM runs, and its WindowLifecycle keeps tracking native
+  # Ghostty tab groups for the OmniWM path.
   launchctl bootout "gui/$(id -u)/com.omacosy.gesture" 2>/dev/null || true
   osascript -e 'quit app "AeroSpace"' 2>/dev/null || true
 }
@@ -87,6 +89,27 @@ omniwm)
   osascript -e 'quit app "OmniWM"' 2>/dev/null || true
   pkill -x OmniWM 2>/dev/null || true
   sleep 1
+  # 0.9.5 gates startup on a SwiftUI permissions/welcome window when
+  # Screen Recording has neither been granted nor declined. Seed the
+  # optional-choice markers so an unattended handover can start without
+  # a click as long as Accessibility + Input Monitoring are already
+  # granted; monitor setup is also skipped here and run deliberately.
+  mkdir -p "$HOME/.local/state/omniwm"
+  python3 - "$HOME/.local/state/omniwm/runtime-state.json" <<'PYSTATE'
+import json, os, sys
+path = sys.argv[1]
+try:
+    state = json.load(open(path)) if os.path.exists(path) else {}
+except Exception:
+    state = {}
+state.setdefault("welcomePresented", True)
+state.setdefault("screenRecordingPromptDeclined", True)
+state.setdefault("monitorSetupStatus", "dismissed")
+tmp = path + f".tmp.{os.getpid()}"
+with open(tmp, "w") as f:
+    json.dump(state, f)
+os.replace(tmp, path)
+PYSTATE
   open -a OmniWM
   revert() {
     trap - INT TERM
@@ -125,7 +148,7 @@ omniwm)
   # Karabiner rules for the duration
   "$HOME/.local/bin/omacosy-karabiner-omniwm" install 2>/dev/null || true
   # omacosy-gesture comes BACK and owns ALL FOUR directions, because
-  # OmniWM's own workspace swipe is off in settings.toml. Two engines on
+  # OmniWM's own workspace swipe is off in settings.luau (legacy settings.toml before 0.9). Two engines on
   # one four-finger gesture fought. With workspaceSwipeFingerCount equal
   # to fingerCount and scrolling on, OmniWM forces its swipe VERTICAL
   # whatever workspaceSwipeAxis says, so a swipe up switched workspace

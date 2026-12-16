@@ -27,7 +27,113 @@ set_destination() { # uuid workspace
   } > "$tmp"
   mv "$tmp" "$dest_file"
 }
+wm_is_omniwm() { "$HOME/.local/bin/omacosy-omni" active >/dev/null 2>&1; }
+OMNI_CTL="$(command -v omniwmctl || echo /opt/homebrew/bin/omniwmctl)"
+
+# OmniWM 0.9.5 IDs are opaque session tokens. Resolve raw CGWindowID ->
+# "opaque<TAB>workspace-raw-name" via a query without evaluating any WM state.
+omni_window() { # raw-window-id
+  [ -n "${1:-}" ] || return 0
+  "$OMNI_CTL" query windows --fields id,window-id,workspace --format json 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+try:
+    root = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+want = int(sys.argv[1])
+payload = ((root.get("result") or {}).get("payload") or {})
+for w in payload.get("windows") or []:
+    if w.get("windowId") == want:
+        ws = (w.get("workspace") or {}).get("rawName") or ""
+        print(str(w.get("id") or "") + "\t" + str(ws))
+        break
+' "$1"
+}
+omni_move_opaque() { "$OMNI_CTL" window move-to-workspace "$1" "$2" >/dev/null 2>&1 || true; }
+
+move_follow_omni() { # focused-window-id workspace
+  local wid="$1" ws="$2" uuid m line opaque="" focused_opaque=""
+  uuid="$(group_for "$wid")"
+  if [ -n "$uuid" ]; then
+    while read -r m; do
+      [ -n "$m" ] || continue
+      line="$(omni_window "$m")"
+      opaque="${line%%$'\t'*}"
+      [ -n "$opaque" ] || continue
+      [ "$m" = "$wid" ] && focused_opaque="$opaque"
+      omni_move_opaque "$opaque" "$ws"
+    done < <(members_for "$uuid")
+  fi
+  if [ -z "$focused_opaque" ]; then
+    line="$(omni_window "$wid")"
+    focused_opaque="${line%%$'\t'*}"
+    [ -n "$focused_opaque" ] && omni_move_opaque "$focused_opaque" "$ws"
+  fi
+  if [ -n "$focused_opaque" ]; then
+    "$OMNI_CTL" window focus "$focused_opaque" >/dev/null 2>&1 || true
+  else
+    "$HOME/.local/bin/omacosy-omni" command move-to-workspace "{\"workspaceNumber\":$ws}" >/dev/null 2>&1 || true
+  fi
+  set_destination "$uuid" "$ws"
+}
+
+move_plain_omni() { # window-id workspace
+  local wid="$1" ws="$2" uuid m line opaque
+  uuid="$(group_for "$wid")"
+  if [ -n "$uuid" ]; then
+    while read -r m; do
+      [ -n "$m" ] || continue
+      line="$(omni_window "$m")"
+      opaque="${line%%$'\t'*}"
+      [ -n "$opaque" ] && omni_move_opaque "$opaque" "$ws"
+    done < <(members_for "$uuid")
+  else
+    line="$(omni_window "$wid")"
+    opaque="${line%%$'\t'*}"
+    [ -n "$opaque" ] && omni_move_opaque "$opaque" "$ws"
+  fi
+  set_destination "$uuid" "$ws"
+}
+
+move_monitor_omni() { # up|down
+  local dir="${1:?}" focused_json raw wid uuid m line opaque ws
+  focused_json="$("$OMNI_CTL" query windows --focused --fields window-id,workspace --format json 2>/dev/null || true)"
+  raw="$(printf '%s' "$focused_json" | /usr/bin/python3 -c '
+import json, sys
+try:
+    root = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+w = ((root.get("result") or {}).get("payload") or {}).get("window") or {}
+if w.get("windowId") is not None: print(w["windowId"])
+' 2>/dev/null || true)"
+  wid="${raw:-}"
+  uuid="$(group_for "$wid")"
+  "$OMNI_CTL" command move-to-monitor "$dir" >/dev/null 2>&1 || true
+  ws="$("$OMNI_CTL" query windows --focused --fields workspace --format json 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+try:
+    root = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+w = ((root.get("result") or {}).get("payload") or {}).get("window") or {}
+print(((w.get("workspace") or {}).get("rawName")) or "")
+' 2>/dev/null || true)"
+  [ -n "$ws" ] || return 0
+  if [ -n "$uuid" ]; then
+    while read -r m; do
+      [ -n "$m" ] || continue
+      [ "$m" = "$wid" ] && continue
+      line="$(omni_window "$m")"
+      opaque="${line%%$'\t'*}"
+      [ -n "$opaque" ] && omni_move_opaque "$opaque" "$ws"
+    done < <(members_for "$uuid")
+    set_destination "$uuid" "$ws"
+  fi
+}
+
 move_follow() { # focused-window-id workspace
+  if wm_is_omniwm; then move_follow_omni "$@"; return; fi
   local wid="$1" ws="$2" uuid m
   uuid="$(group_for "$wid")"
   if [ -n "$uuid" ]; then
@@ -41,6 +147,7 @@ move_follow() { # focused-window-id workspace
   set_destination "$uuid" "$ws"
 }
 move_plain() { # window-id workspace (does not move focus)
+  if wm_is_omniwm; then move_plain_omni "$@"; return; fi
   local wid="$1" ws="$2" uuid m
   uuid="$(group_for "$wid")"
   if [ -n "$uuid" ]; then
@@ -53,6 +160,7 @@ move_plain() { # window-id workspace (does not move focus)
   set_destination "$uuid" "$ws"
 }
 move_monitor() { # up|down
+  if wm_is_omniwm; then move_monitor_omni "$@"; return; fi
   local dir="${1:?}" wid uuid ws m
   wid="$("$A" list-windows --focused --format '%{window-id}' 2>/dev/null | head -1 || true)"
   [ -n "$wid" ] || exit 0

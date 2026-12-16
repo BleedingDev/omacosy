@@ -71,14 +71,40 @@ fi
 # the notification
 
 # OmniWM draws the focus border while it is the window manager (our
-# ring clips at screen edges there — no outer gaps). Its color lives in
-# settings.toml as 0-1 floats; write the theme's ACTIVE_COLOR
-# (0xAARRGGBB) into it — OmniWM live-reloads, so this recolors at once.
-OMNIWM_SETTINGS="$HOME/.config/omniwm/settings.toml"
-if [ -f "$OMNIWM_SETTINGS" ] && [ -f "$THEMES_DIR/$NAME/borders.sh" ]; then
+# ring clips at screen edges there — no outer gaps). 0.9.5 reads
+# settings.luau and reloads required files; write the theme's
+# ACTIVE_COLOR (0xAARRGGBB) into theme.luau next to it. Legacy
+# installations still on settings.toml keep the old TOML rewrite.
+OMNIWM_DIR="$HOME/.config/omniwm"
+if [ -f "$THEMES_DIR/$NAME/borders.sh" ]; then
   ACTIVE="$(grep -o 'ACTIVE_COLOR=0x[0-9a-fA-F]*' "$THEMES_DIR/$NAME/borders.sh" | head -1 | cut -d= -f2)"
   if [ -n "$ACTIVE" ]; then
-    python3 - "$OMNIWM_SETTINGS" "$ACTIVE" <<'PY'
+    if [ -f "$OMNIWM_DIR/settings.luau" ]; then
+      python3 - "$OMNIWM_DIR/theme.luau" "$ACTIVE" <<'PYTHEME'
+import os, sys
+path, argb = sys.argv[1], sys.argv[2]
+v = int(argb, 16)
+r, g, b = (v >> 16 & 0xFF) / 255, (v >> 8 & 0xFF) / 255, (v & 0xFF) / 255
+text = f"""-- Theme colors written by bin/theme-set. OmniWM live-reloads required files.
+return {{
+    border = {{
+        red = {r},
+        green = {g},
+        blue = {b},
+        alpha = 1.0,
+    }},
+}}
+"""
+tmp = path + f".tmp.{os.getpid()}"
+try:
+    open(tmp, "w").write(text)
+    os.replace(tmp, path)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+PYTHEME
+    elif [ -f "$OMNIWM_DIR/settings.toml" ]; then
+      python3 - "$OMNIWM_DIR/settings.toml" "$ACTIVE" <<'PYTOML'
 import re, sys
 path, argb = sys.argv[1], sys.argv[2]
 v = int(argb, 16)
@@ -89,7 +115,8 @@ if sec:
     new = f"[borders.color]\nalpha = 1.0\nblue = {b}\ngreen = {g}\nred = {r}\n"
     t = t[:sec.start()] + new + t[sec.end():]
     open(path, 'w').write(t)
-PY
+PYTOML
+    fi
   fi
 fi
 

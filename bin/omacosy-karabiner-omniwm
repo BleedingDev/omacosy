@@ -66,7 +66,7 @@ apps = {k: os.environ[k] for k in ("TERMINAL", "BROWSER", "MUSIC", "MESSENGER")}
 # workspace slots: OmniWM's native switchWorkspace.N is name-global
 # (always the main set), blind to which screen you are on — these route
 # through omacosy-omni's cursor-display slot resolution instead. The
-# native ids are Unassigned in settings.toml so nothing double-fires.
+# native ids are Unassigned in settings.luau so nothing double-fires.
 slot_rules = []
 for n in range(1, 10):
     key = str(n)

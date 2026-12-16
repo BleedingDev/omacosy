@@ -144,7 +144,15 @@ final class GhosttyTabTracker {
         }
     }
 
+    private func omniwmActive() -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.barut.OmniWM").isEmpty
+    }
+
     private func adopt(wid: UInt32, destination: String, attempt: Int) {
+        if omniwmActive() {
+            adoptOmniWM(wid: wid, destination: destination, attempt: attempt)
+            return
+        }
         let rows = aerospace(["list-windows", "--all", "--format", "%{window-id}|%{workspace}"])
         guard let rows else { return }
         var current: String?
@@ -168,10 +176,50 @@ final class GhosttyTabTracker {
         ])
     }
 
+    // OmniWM 0.9.5 window IDs are session-scoped opaque tokens; resolve
+    // the raw CGWindowID from a query, move the window to the group's
+    // workspace, then focus it so a tab switch follows its group.
+    private func adoptOmniWM(wid: UInt32, destination: String, attempt: Int) {
+        let ctl = "/opt/homebrew/bin/omniwmctl"
+        guard let raw = tool(ctl, ["query", "windows", "--fields", "id,window-id,workspace", "--format", "json"]),
+              let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let payload = result["payload"] as? [String: Any],
+              let windows = payload["windows"] as? [[String: Any]] else { return }
+        var opaque: String?
+        var current: String?
+        for window in windows {
+            guard let rawID = window["windowId"] as? Int, rawID == Int(wid),
+                  let id = window["id"] as? String else { continue }
+            opaque = id
+            current = (window["workspace"] as? [String: Any])?["rawName"] as? String
+            break
+        }
+        guard let opaque else {
+            if attempt < 3 {
+                queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    self?.adoptOmniWM(wid: wid, destination: destination, attempt: attempt + 1)
+                }
+            }
+            return
+        }
+        if current == destination { return }
+        _ = tool(ctl, ["window", "move-to-workspace", opaque, destination, "--format", "json"])
+        _ = tool(ctl, ["window", "focus", opaque, "--format", "json"])
+        WindowDiagnostics.shared.record("native.tabs.adopt", [
+            "id": Int(wid), "workspace": destination, "previous": current ?? "", "manager": "omniwm",
+        ])
+    }
+
     private func aerospace(_ arguments: [String]) -> String? {
+        tool("/opt/homebrew/bin/aerospace", arguments)
+    }
+
+    private func tool(_ path: String, _ arguments: [String]) -> String? {
         let process = Process()
         let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/aerospace")
+        process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

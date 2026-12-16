@@ -2268,10 +2268,69 @@ func omniGroup(_ id: String) -> String {
     return "System"
 }
 
+// OmniWM 0.9.x stores hotkeys as a Luau table in settings.luau. Walk
+// the top-level hotkeys array without evaluating code: entries are
+// small tables whose binding/id string fields are what the sheet shows.
+func luauHotkeyEntries(_ text: String) -> [CheatEntry]? {
+    guard let header = text.range(of: #"(?m)^\s*hotkeys\s*=\s*\{"#, options: .regularExpression) else { return nil }
+    var i = header.upperBound
+    var depth = 1
+    var entryStart: String.Index?
+    var entries: [CheatEntry] = []
+    let bindingRegex = try? NSRegularExpression(pattern: #"binding\s*=\s*"([^"]*)""#)
+    let idRegex = try? NSRegularExpression(pattern: #"id\s*=\s*"([^"]*)""#)
+    func field(_ regex: NSRegularExpression?, _ body: String) -> String {
+        guard let regex, let m = regex.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)),
+              let r = Range(m.range(at: 1), in: body) else { return "" }
+        return String(body[r])
+    }
+    func flush(_ body: String) {
+        let binding = field(bindingRegex, body)
+        let id = field(idRegex, body)
+        guard !binding.isEmpty, binding != "Unassigned", !id.isEmpty else { return }
+        entries.append(CheatEntry(group: omniGroup(id), key: prettyOmniKey(binding), action: humanizeOmniId(id)))
+    }
+    while i < text.endIndex {
+        let c = text[i]
+        if c == "\"" {
+            i = text.index(after: i)
+            while i < text.endIndex {
+                if text[i] == "\\" { i = text.index(after: text.index(after: i)); continue }
+                if text[i] == "\"" { i = text.index(after: i); break }
+                i = text.index(after: i)
+            }
+            continue
+        }
+        if c == "-", text.index(after: i) < text.endIndex, text[text.index(after: i)] == "-" {
+            while i < text.endIndex, text[i] != "\n" { i = text.index(after: i) }
+            continue
+        }
+        if c == "{" {
+            if depth == 1 { entryStart = text.index(after: i) }
+            depth += 1
+        } else if c == "}" {
+            if depth == 2, let start = entryStart {
+                flush(String(text[start..<i]))
+                entryStart = nil
+            }
+            depth -= 1
+            if depth == 0 { break }
+        }
+        i = text.index(after: i)
+    }
+    return entries
+}
+
 // [[hotkeys]] tables out of OmniWM's settings.toml: a binding string and
-// an action id per table, in either order.
+// an action id per table, in either order. Kept as fallback for old TOML
+// installs while the repo moves to settings.luau.
 func omniwmCheatEntries() -> [CheatEntry] {
-    let path = "\(NSHomeDirectory())/.config/omniwm/settings.toml"
+    let dir = "\(NSHomeDirectory())/.config/omniwm"
+    if let text = try? String(contentsOfFile: "\(dir)/settings.luau", encoding: .utf8),
+       let luau = luauHotkeyEntries(text), !luau.isEmpty {
+        return finishOmniCheatEntries(luau)
+    }
+    let path = "\(dir)/settings.toml"
     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
     var entries: [CheatEntry] = []
     var group = ""
@@ -2330,13 +2389,17 @@ func omniwmCheatEntries() -> [CheatEntry] {
         if key == "binding" { binding = v } else if key == "id" { id = v }
     }
     flush()
-    // derived groups arrive interleaved (switch/move alternate per
-    // workspace) — order them section by section, keeping in-group
-    // order (index tiebreak kept explicit rather than leaning on
-    // sort stability)
+    return finishOmniCheatEntries(entries)
+}
+
+// derived groups arrive interleaved (switch/move alternate per
+// workspace) — order them section by section, keeping in-group
+// order (index tiebreak kept explicit rather than leaning on
+// sort stability)
+func finishOmniCheatEntries(_ input: [CheatEntry]) -> [CheatEntry] {
     let sectionOrder = ["Workspaces", "Focus", "Move", "Layout & columns", "Size", "System"]
-    let indexed = entries.enumerated().map { ($0.offset, $0.element) }
-    entries = indexed.sorted { a, b in
+    let indexed = input.enumerated().map { ($0.offset, $0.element) }
+    var entries = indexed.sorted { a, b in
         let ga = sectionOrder.firstIndex(of: a.1.group) ?? 99
         let gb = sectionOrder.firstIndex(of: b.1.group) ?? 99
         return ga != gb ? ga < gb : a.0 < b.0
