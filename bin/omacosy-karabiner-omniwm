@@ -71,7 +71,7 @@ slot_rules = []
 for n in range(1, 10):
     key = str(n)
     slot_rules.append(rule(f"workspace slot {n}", key, SUPER, cmd=f"{home}/.local/bin/omacosy-omni slot {n} >/dev/null 2>&1"))
-    slot_rules.append(rule(f"move to slot {n}", key, SHIFT, cmd=f"{home}/.local/bin/omacosy-omni slot {n} move >/dev/null 2>&1"))
+    slot_rules.append(rule(f"move to slot {n}", key, SHIFT, cmd=f"{home}/.local/bin/omacosy-omni slot {n} move >/dev/null 2>&1; {home}/.local/bin/omacosy-tabs sync-focused >/dev/null 2>&1"))
 
 rules = slot_rules + [
     # omacosy-spawn preselects the omarchy insertion side and serializes
@@ -84,7 +84,7 @@ rules = slot_rules + [
     rule("overview", "o", SUPER, cmd=f"{home}/.local/bin/omacosy-overview"),
     # aerospace-era throws: to the OTHER monitor, not a direction —
     # resolved per-press by omacosy-omni from the display arrangement
-    rule("throw window to other monitor", "o", SHIFT, cmd=f"{home}/.local/bin/omacosy-omni throw-window >/dev/null 2>&1"),
+    rule("throw window to other monitor", "o", SHIFT, cmd=f"{home}/.local/bin/omacosy-omni throw-window >/dev/null 2>&1; {home}/.local/bin/omacosy-tabs sync-focused >/dev/null 2>&1"),
     rule("throw workspace to other monitor", "spacebar", SHIFT, cmd=f"{home}/.local/bin/omacosy-omni throw-workspace >/dev/null 2>&1"),
     # slot-scoped cycling (1-9 stays 1-9): OmniWM's own next/prev walks
     # the guest workspaces too on a single display
