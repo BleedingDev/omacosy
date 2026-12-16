@@ -24,7 +24,7 @@ omniwm.on("window.open", function(e)
     if not cr9 then return end
     for _, workspace in e.workspaces or {} do
         if workspace.monitor == cr9.id and workspace.visible then
-            omniwm.dispatch("window", "move-to-workspace", e.id, { id = workspace.id })
+            omniwm.dispatch("window", "move-to-workspace", e.id, workspace.name)
             return
         end
     end

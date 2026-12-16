@@ -8,6 +8,7 @@ final class WindowLifecycle {
     private var observers: [pid_t: AXObserver] = [:]
     private var windowIDs: [pid_t: [(AXUIElement, UInt32)]] = [:]
     private var pending: DispatchWorkItem?
+    private var ghosttyPoll: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "com.omacosy.window-lifecycle")
     private var monitorCount = NSScreen.screens.count
     private var displayChange: DispatchWorkItem?
@@ -157,7 +158,8 @@ final class WindowLifecycle {
                     _ = AXWindowID(diagnosticElement, &id)
                 }
             }
-            if name == kAXWindowCreatedNotification || name == kAXFocusedWindowChangedNotification || name == kAXMainWindowChangedNotification {
+            if name == kAXWindowCreatedNotification || name == kAXFocusedWindowChangedNotification
+                || name == kAXMainWindowChangedNotification || name == kAXTitleChangedNotification {
                 lifecycle.tabTracker.observe(pid: pid)
             } else if name == kAXUIElementDestroyedNotification && id != 0 {
                 lifecycle.tabTracker.forget(pid: pid, wid: id)
@@ -199,7 +201,9 @@ final class WindowLifecycle {
     }
 
     func start() {
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.barut.OmniWM").isEmpty else { return }
+        // Runs under both managers: AeroSpace-only actions (zones, collapse,
+        // WoW display) stand down inside run(), while observers and the
+        // Ghostty native-tab tracker serve both AeroSpace and OmniWM.
         NSWorkspace.shared.runningApplications.forEach(attach)
         let center = NSWorkspace.shared.notificationCenter
         // A display unplugged during sleep may not produce a useful count
@@ -241,6 +245,20 @@ final class WindowLifecycle {
                                                object: nil, queue: .main) { [weak self] _ in
             self?.displaysChanged()
         }
+        // Ghostty native tab selection changes can replace the AX window
+        // without a window-level notification (notably under OmniWM's
+        // private focus path), so keep the selected window's tab group
+        // membership fresh with a light poll while Ghostty is running.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.mitchellh.ghostty") {
+                self.tabTracker.observe(pid: app.processIdentifier)
+            }
+        }
+        timer.resume()
+        ghosttyPoll = timer
         WindowDiagnostics.shared.record("lifecycle.start", ["stack": diagnosticNativeStack()])
         restoreGameDisplay()
         changed(pid: 0, reason: "agent-start")

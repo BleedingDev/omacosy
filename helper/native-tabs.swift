@@ -13,6 +13,7 @@ final class GhosttyTabTracker {
     private var destinationsURL: URL { stateDir.appendingPathComponent("ghostty-tab-destinations") }
     private var windowGroups: [UInt32: UUID] = [:]
     private var groupElements: [(AXUIElement, UUID)] = []
+    private var lastSelected: [pid_t: UInt32] = [:]
     private var loaded = false
     private let bundleID = "com.mitchellh.ghostty"
 
@@ -27,6 +28,7 @@ final class GhosttyTabTracker {
         queue.async { [weak self] in
             guard let self else { return }
             self.loadMembersIfNeeded()
+            if self.lastSelected[pid] == wid { self.lastSelected.removeValue(forKey: pid) }
             guard let uuid = self.windowGroups.removeValue(forKey: wid) else { return }
             if !self.windowGroups.values.contains(uuid) {
                 self.groupElements.removeAll { $0.1 == uuid }
@@ -41,6 +43,7 @@ final class GhosttyTabTracker {
             self.loaded = true
             self.windowGroups.removeAll()
             self.groupElements.removeAll()
+            self.lastSelected.removeAll()
             self.writeMembers()
         }
     }
@@ -92,6 +95,7 @@ final class GhosttyTabTracker {
               let windows = value as? [AXUIElement] else { return }
         var changed = false
         var newlyDiscovered: [UInt32] = []
+        var visibleIDs: [UInt32] = []
         for window in windows {
             var wid: UInt32 = 0
             guard AXWindowID(window, &wid) == .success, wid != 0 else { continue }
@@ -127,6 +131,7 @@ final class GhosttyTabTracker {
                 windowGroups[wid] = uuid
                 changed = true
             }
+            visibleIDs.append(wid)
             if !wasKnown { newlyDiscovered.append(wid) }
         }
         if changed {
@@ -136,10 +141,24 @@ final class GhosttyTabTracker {
                 "groups": Set(windowGroups.values).count,
             ])
         }
-        guard !newlyDiscovered.isEmpty else { return }
         let destinations = readDestinations()
+        let previousSelected = lastSelected[pid]
+        if let primary = visibleIDs.first { lastSelected[pid] = primary }
+        var toAdopt: [(UInt32, String)] = []
         for wid in newlyDiscovered {
             guard let uuid = windowGroups[wid], let destination = destinations[uuid.uuidString.lowercased()] else { continue }
+            toAdopt.append((wid, destination))
+        }
+        // Selecting a previously known sibling tab must pull it to the
+        // group's workspace too: when a group moves, an unselected native
+        // tab is invisible to the WM and stays behind until selected.
+        if let primary = visibleIDs.first, previousSelected != primary,
+           let uuid = windowGroups[primary],
+           let destination = destinations[uuid.uuidString.lowercased()],
+           !toAdopt.contains(where: { $0.0 == primary }) {
+            toAdopt.append((primary, destination))
+        }
+        for (wid, destination) in toAdopt {
             adopt(wid: wid, destination: destination, attempt: 0)
         }
     }

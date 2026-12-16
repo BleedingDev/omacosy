@@ -81,7 +81,7 @@ omniwm)
     exit 0
   fi
   snapshot
-  log "Handing over: stopping AeroSpace, ffm and swipe"
+  log "Handing over: stopping AeroSpace and swipe"
   stop_aerospace_world
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x AeroSpace >/dev/null || break; sleep 0.5; done
   # an OmniWM left open beside AeroSpace sits in its conflict dialog and

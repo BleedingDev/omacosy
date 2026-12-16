@@ -593,10 +593,10 @@ cat > "$HOME/Library/LaunchAgents/com.omacosy.ffm.plist" <<PLIST
 </plist>
 PLIST
 launchctl unload "$HOME/Library/LaunchAgents/com.omacosy.ffm.plist" 2>/dev/null || true
-# OmniWM has its own focus-follows-mouse, and the two fight
-if [ "$WM" = aerospace ]; then
-  launchctl load "$HOME/Library/LaunchAgents/com.omacosy.ffm.plist"
-fi
+# omacosy-ffm stays resident under both managers: while OmniWM runs its
+# hover-focus path stands down, but its WindowLifecycle keeps tracking
+# native Ghostty tab groups for the OmniWM tab adapter.
+launchctl load "$HOME/Library/LaunchAgents/com.omacosy.ffm.plist"
 
 
 cat > "$HOME/Library/LaunchAgents/com.omacosy.bar.plist" <<PLIST

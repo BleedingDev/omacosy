@@ -104,7 +104,8 @@ try:
     root = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-w = ((root.get("result") or {}).get("payload") or {}).get("window") or {}
+wins = ((root.get("result") or {}).get("payload") or {}).get("windows") or []
+w = wins[0] if wins else {}
 if w.get("windowId") is not None: print(w["windowId"])
 ' 2>/dev/null || true)"
   wid="${raw:-}"
@@ -116,7 +117,8 @@ try:
     root = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-w = ((root.get("result") or {}).get("payload") or {}).get("window") or {}
+wins = ((root.get("result") or {}).get("payload") or {}).get("windows") or []
+w = wins[0] if wins else {}
 print(((w.get("workspace") or {}).get("rawName")) or "")
 ' 2>/dev/null || true)"
   [ -n "$ws" ] || return 0
@@ -142,7 +144,8 @@ try:
     root = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-w = ((root.get("result") or {}).get("payload") or {}).get("window") or {}
+wins = ((root.get("result") or {}).get("payload") or {}).get("windows") or []
+w = wins[0] if wins else {}
 if w.get("windowId") is not None:
     print(str(w["windowId"]) + "\t" + str(((w.get("workspace") or {}).get("rawName")) or ""))
 ' 2>/dev/null || true)"

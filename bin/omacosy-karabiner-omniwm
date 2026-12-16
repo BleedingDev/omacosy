@@ -60,6 +60,8 @@ def rule(desc, key, mods, cmd=None, to_key=None, to_mods=None):
 
 SUPER = ["command", "control", "option"]
 SHIFT = SUPER + ["shift"]
+ALT = ["option"]
+ALT_SHIFT = ["option", "shift"]
 home = os.environ["HOME"]
 apps = {k: os.environ[k] for k in ("TERMINAL", "BROWSER", "MUSIC", "MESSENGER")}
 
@@ -90,6 +92,18 @@ rules = slot_rules + [
     # the guest workspaces too on a single display
     rule("next workspace", "tab", SUPER, cmd=f"{home}/.local/bin/omacosy-ws next"),
     rule("previous workspace", "tab", SHIFT, cmd=f"{home}/.local/bin/omacosy-ws prev"),
+    # Alt+Tab cycles the focused workspace's windows (floats included),
+    # matching the AeroSpace chord; native focusPrevious only toggles
+    # the last two windows
+    rule("cycle windows next", "tab", ALT, cmd=f"{home}/.local/bin/omacosy-cycle next"),
+    rule("cycle windows prev", "tab", ALT_SHIFT, cmd=f"{home}/.local/bin/omacosy-cycle prev"),
+    # J/K walk displays like AeroSpace's focus-monitor; H/L stay window
+    # focus (omacosy-cycle) on the Super layer
+    rule("focus monitor down", "j", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor next"),
+    rule("focus monitor up", "k", SUPER, cmd="/opt/homebrew/bin/omniwmctl command focus-monitor prev"),
+    # move the focused window to the other display and follow it there
+    rule("move window to previous monitor", "h", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor left"),
+    rule("move window to next monitor", "l", SHIFT, cmd=f"{home}/.local/bin/omacosy-tabs move-monitor right"),
     # a new Finder window per press, through the same spawn lock and
     # preselect as the terminal; `open -a Finder` only raises one
     rule("files", "f", SHIFT, cmd=f"{home}/.local/bin/omacosy-finder-window"),

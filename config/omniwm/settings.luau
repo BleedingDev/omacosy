@@ -28,35 +28,43 @@ local settings: OmniWMSettings = {
     routing = {
         mode = "macOS",
     },
+    -- Gapless, like the AeroSpace setup this replaces: no inner or outer
+    -- space around windows. The bar still reserves its own strip below.
     gaps = {
-        size = 8.0,
-        fullscreenUsesOuterGaps = true,
+        size = 0.0,
+        fullscreenUsesOuterGaps = false,
         outer = {
-            bottom = 8.0,
-            left = 8.0,
-            right = 8.0,
-            top = 42.0,
+            bottom = 0.0,
+            left = 0.0,
+            right = 0.0,
+            top = 0.0,
         },
     },
+    -- 2/3 first tile, 1/3 second: the main window stays the large one on
+    -- every split. cycle-size (- / =) still walks the 0.6 / 1.0 / 1.4 presets.
     dwindle = {
-        defaultSplitRatio = 1.0,
+        defaultSplitRatio = 4.0 / 3.0,
         moveToRootStable = true,
         singleWindowFit = "fill",
         smartSplit = false,
         splitWidthMultiplier = 1.4,
         useGlobalGaps = true,
     },
+    -- Also tuned for the 49" display: Niri columns start at 2/3 and the
+    -- size cycle walks thirds / half / 2/3 instead of a fixed half.
     niri = {
         visibleContainerCount = 2,
         infiniteLoop = false,
         centerFocusedColumn = "never",
         alwaysCenterSingleColumn = false,
         singleWindowFit = "fill",
-        defaultContainerPrimarySpan = 0.5,
+        defaultContainerPrimarySpan = 2.0 / 3.0,
+        containerPrimarySpanPresets = { 1.0 / 3.0, 0.5, 2.0 / 3.0 },
+        resizeStepPercent = 5,
     },
     borders = {
-        enabled = true,
-        width = 5.0,
+        enabled = false,
+        width = 0.0,
         color = theme.border,
     },
     overview = {
@@ -597,6 +605,30 @@ local settings: OmniWMSettings = {
             monitorAssignment = {
                 type = "secondary",
             },
+        },
+    },
+    monitorGapOverrides = {
+        {
+            id = "4A1C9E2B-65D3-4E0A-9F18-7C2B5D9A0E31",
+            monitorName = "C49RG9x",
+            monitorDisplayUUID = "C6B49490-8294-435A-BD25-9F684057034B",
+            innerGap = 0.0,
+            outerGapBottom = 0.0,
+            outerGapLeft = 0.0,
+            outerGapRight = 0.0,
+            outerGapTop = 34.0,
+            fullscreenUsesOuterGaps = false,
+        },
+        {
+            id = "9E5D74C6-1B0A-4D2E-B7C3-0F8A6E2D4B58",
+            monitorName = "Built-in Retina Display",
+            monitorDisplayUUID = "37D8832A-2D66-02CA-B9F7-8F30A301B230",
+            innerGap = 0.0,
+            outerGapBottom = 0.0,
+            outerGapLeft = 0.0,
+            outerGapRight = 0.0,
+            outerGapTop = 2.0,
+            fullscreenUsesOuterGaps = false,
         },
     },
 }
