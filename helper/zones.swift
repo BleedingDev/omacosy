@@ -872,7 +872,16 @@ func runZones(_ args: [String]) {
             let target = placement.maximized ? area : (external
                 ? stackRows[key].map { zoneStackRow(column, row: $0.row, count: $0.count) } ?? column
                 : zoneCompactTarget(area, slot: compactSlot, count: windowCounts[occupancyKey] ?? 1))
-            let needsWrite = row["window-layout"] as? String != "floating" || (zoneRect(window).map { !zoneSame($0, target) } ?? true)
+            let actualNow = zoneRect(window)
+            // Aspect-constrained windows (video players) never reach the full
+            // zone size; once a known window sits at the constrained fit of
+            // its target, rewriting it every sync just churns AX writes.
+            let settledConstrained = state.windows[key] != nil && actualNow.map { actual in
+                !zoneSame(actual, target)
+                    && actual.width <= target.width + 1 && actual.height <= target.height + 1
+                    && zoneConstrainedFrame(target, size: actual.size).map { zoneSame(actual, $0) } == true
+            } == true
+            let needsWrite = row["window-layout"] as? String != "floating" || (actualNow.map { !zoneSame($0, target) && !settledConstrained } ?? true)
             if action != "status", needsWrite {
                 // AX enumeration can be slow. Never use its old workspace
                 // snapshot to pull an already-hidden window back on screen.

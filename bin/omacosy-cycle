@@ -39,10 +39,7 @@ for m in ((d.get("result") or {}).get("payload") or {}).get("displays") or []:
         *Built-in*|*built-in*)
           if [ "$dir" = left ]; then dir=prev; else dir=next; fi
           ;;
-        *)
-          /opt/homebrew/bin/omniwmctl command focus "$dir" >/dev/null 2>&1 || true
-          exit 0
-          ;;
+        *) ;;  # spatial focus among the zone-placed floating windows below
       esac
       ;;
     next|prev) ;;
@@ -69,14 +66,40 @@ cur = run("active")
 focused = run("focused-id")
 if not cur:
     sys.exit(0)
+direction = os.environ["DIR"]
 wins = [w for w in payload(run("query", "windows", "id,window-id,workspace,frame")).get("windows", [])
         if (w.get("workspace") or {}).get("rawName") == cur and w.get("id") and w.get("windowId") is not None]
 wins.sort(key=lambda w: int(w["windowId"]))
 if len(wins) < 2:
     sys.exit(0)
-ids = [w["id"] for w in wins]
-at = ids.index(focused) if focused in ids else 0
-target = wins[(at - 1) % len(wins)] if os.environ["DIR"] == "prev" else wins[(at + 1) % len(wins)]
+if direction in ("left", "right"):
+    # Floating zone windows: pick the nearest window to that side by its
+    # frame centre (OmniWM's own focus command only walks tiled layouts).
+    me = next((w for w in wins if w.get("id") == focused), None)
+    if me is None:
+        sys.exit(0)
+    mf = me.get("frame") or {}
+    mcx = mf.get("x", 0) + mf.get("width", 0) / 2
+    mcy = mf.get("y", 0) + mf.get("height", 0) / 2
+    side = []
+    for w in wins:
+        if w.get("id") == focused: continue
+        f = w.get("frame") or {}
+        cx = f.get("x", 0) + f.get("width", 0) / 2
+        cy = f.get("y", 0) + f.get("height", 0) / 2
+        dx = cx - mcx
+        if direction == "left" and dx < -10:
+            side.append((abs(dx), abs(cy - mcy), w))
+        if direction == "right" and dx > 10:
+            side.append((abs(dx), abs(cy - mcy), w))
+    if not side:
+        sys.exit(0)
+    side.sort(key=lambda t: (t[0], t[1]))
+    target = side[0][2]
+else:
+    ids = [w["id"] for w in wins]
+    at = ids.index(focused) if focused in ids else 0
+    target = wins[(at - 1) % len(wins)] if direction == "prev" else wins[(at + 1) % len(wins)]
 if target["id"] == focused:
     sys.exit(0)
 subprocess.run(["/opt/homebrew/bin/omniwmctl", "window", "focus", target["id"]],

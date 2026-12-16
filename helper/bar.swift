@@ -105,10 +105,27 @@ func aerospace(_ args: [String]) -> String {
 // reconcile() below keeps which manager labels the bar in labelsFromOmniWM.
 let omniwmBundleID = "com.barut.OmniWM"
 
+var omniwmPid: pid_t = 0
 func omniwmActive() -> Bool {
-    !NSRunningApplication.runningApplications(withBundleIdentifier: omniwmBundleID).isEmpty
+    // NSWorkspace.runningApplications KVO can fire mid-mutation, where the
+    // bundle-id lookup momentarily comes back empty even though OmniWM is
+    // running. Keep the pid: if it is alive the manager is still there.
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: omniwmBundleID)
+    if let app = running.first {
+        omniwmPid = app.processIdentifier
+        return true
+    }
+    if omniwmPid > 0, kill(omniwmPid, 0) == 0 || errno == EPERM { return true }
+    if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == omniwmBundleID }) {
+        omniwmPid = app.processIdentifier
+        return true
+    }
+    return false
 }
 
+if let app = NSRunningApplication.runningApplications(withBundleIdentifier: omniwmBundleID).first {
+    omniwmPid = app.processIdentifier
+}
 let omniwmctlBin = ["/opt/homebrew/bin/omniwmctl",
                     "/Applications/OmniWM.app/Contents/MacOS/omniwmctl"]
     .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "omniwmctl"
@@ -622,7 +639,8 @@ func omniwmSnapshot() -> Snapshot {
         for w in list {
             guard let ws = (w["workspace"] as? [String: Any])?["rawName"] as? String,
                   let app = (w["app"] as? [String: Any])?["name"] as? String else { continue }
-            guard (w["mode"] as? String) != "floating" else { continue }
+            // Zone-managed windows are OmniWM floating windows; count them
+            // like the fast workspace-bar stream does.
             s.occupied.insert(ws)
             if let existing = sole[ws] {
                 if existing != app { count[ws] = 2 }

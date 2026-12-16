@@ -71,9 +71,51 @@ end, {
     reads = { "windows", "monitors", "workspaces", "frames", "details" },
 })
 
--- Each workspace switch re-runs the zones helper against the now-visible
--- workspace: OmniWM reapplies remembered floating frames when a workspace
--- is activated, and the helper immediately restores the zone frames.
-omniwm.on("workspace.active", function(e)
-    omniwm.launch({ "/bin/sh", "-c", "exec \"$HOME/.local/bin/omacosy-helper\" zones sync >/dev/null 2>&1" })
+-- Every window lives in OmniWM's floating layer: normal windows are placed
+-- by the zones helper, while dialogs and other non-zone windows stay
+-- native floating above their parent instead of being tiled underneath the
+-- full-size zone windows (which hid modal dialogs).
+local function isExcludedBundle(bundle)
+    return bundle ~= nil
+        and (string.find(bundle, "omacosy", 1, true) or bundle == "com.barut.OmniWM")
+end
+
+local function floatTiledWindows(e)
+    for _, w in e.windows or {} do
+        if w.mode == "tiling" and w.id and not isExcludedBundle(w.bundleId) then
+            omniwm.dispatch("window", "toggle-floating", w.id)
+        end
+    end
+end
+
+omniwm.on("window.open", function(e)
+    local id = e.id
+    if not id then return end
+    for _, w in e.windows or {} do
+        if w.id == id then
+            if w.mode == "tiling" then
+                omniwm.dispatch("window", "toggle-floating", id)
+            end
+            return
+        end
+    end
+end, { reads = { "windows" } })
+
+-- If a window still lands tiled (for example after a coalesced event or a
+-- mode toggle), float it immediately. Only explicit mode:floating=false is
+-- acted on, so already-floating dialogs are never toggled back into tiling.
+omniwm.on("window.update_state", function(e)
+    if not e.id or e.floating then return end
+    if isExcludedBundle(e.bundleId) then return end
+    omniwm.dispatch("window", "toggle-floating", e.id)
 end, { reads = {} })
+
+omniwm.on("config.reloaded", floatTiledWindows, { reads = { "windows" } })
+
+-- Each workspace switch re-runs the zones helper against the now-visible
+-- workspace and floats anything still tiled (dialogs included) before the
+-- helper restores the zone frames.
+omniwm.on("workspace.active", function(e)
+    floatTiledWindows(e)
+    omniwm.launch({ "/bin/sh", "-c", "exec \"$HOME/.local/bin/omacosy-helper\" zones sync >/dev/null 2>&1" })
+end, { reads = { "windows" } })
