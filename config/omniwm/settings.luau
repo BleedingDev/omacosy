@@ -393,14 +393,6 @@ local settings: OmniWMSettings = {
             id = "focusColumn.8",
         },
         {
-            binding = "Option+Period",
-            id = "cycleSizeForward",
-        },
-        {
-            binding = "Option+Comma",
-            id = "cycleSizeBackward",
-        },
-        {
             binding = "Option+Shift+F",
             id = "toggleContainerFullPrimarySpan",
         },
@@ -411,14 +403,6 @@ local settings: OmniWMSettings = {
         {
             binding = "Control+Option+R",
             id = "resetWindowSecondarySpan",
-        },
-        {
-            binding = "Option+Minus",
-            id = "resizeContainerPrimarySpan.shrink",
-        },
-        {
-            binding = "Option+Equal",
-            id = "resizeContainerPrimarySpan.grow",
         },
         {
             binding = "Option+Shift+Minus",
@@ -455,10 +439,6 @@ local settings: OmniWMSettings = {
         {
             binding = "Control+Option+M",
             id = "openMenuAnywhere",
-        },
-        {
-            binding = "Option+Grave",
-            id = "toggleQuakeTerminal",
         },
         {
             binding = "Option+Shift+L",
