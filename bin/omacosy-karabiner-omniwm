@@ -53,7 +53,10 @@ def rule(desc, key, mods, cmd=None, to_key=None, to_mods=None):
         "description": f"{mark}: {desc}",
         "manipulators": [{
             "type": "basic",
-            "from": {"key_code": key, "modifiers": {"mandatory": mods}},
+            # Karabiner counts the caps_lock STATE as a modifier: with Caps
+            # Lock latched on, a rule without optional caps_lock stops
+            # matching and Super+N falls through to macOS (screenshots...).
+            "from": {"key_code": key, "modifiers": {"mandatory": mods, "optional": ["caps_lock"]}},
             "to": to,
         }],
     }
