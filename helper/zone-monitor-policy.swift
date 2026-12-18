@@ -1,5 +1,10 @@
-// Pure policy: a newly restored window may choose a different physical display
-// from the launching app's workspace. Reconcile membership before geometry.
+// Pure policy: a window can end up owned by a workspace on another physical
+// display than the one its frame actually sits on. That happens for a freshly
+// restored window and also for a known floating window when a display wake
+// temporarily moves windows on the main display before OmniWM's debounced
+// topology change catches up and rebinds their workspace. Reconcile membership
+// to the physical display before enforcing geometry, for both new and known
+// windows.
 import Foundation
 import CoreGraphics
 
@@ -20,12 +25,25 @@ func zonePhysicalMonitor(_ rect: CGRect, screens: [ZoneMonitor]) -> String? {
     return matches.count == 1 ? matches[0].name : nil
 }
 
-func zoneRestoreDestination(action: String, known: Bool, pinned: Bool, fullscreen: Bool,
+// True while a visible window's reported workspace monitor disagrees with the
+// display that actually contains its frame. Such a window is waiting for the
+// display topology to settle (or for the restore below); it must not be
+// teleported to the reported workspace's target frame in the meantime.
+func zoneWindowMonitorMismatch(workspace: String, monitor: String, frame: CGRect,
+                               screens: [ZoneMonitor], visible: [String: [String]]) -> Bool {
+    guard visible[monitor] == [workspace], screens.count > 1,
+          let physical = zonePhysicalMonitor(frame, screens: screens), physical != monitor
+    else { return false }
+    return true
+}
+
+func zoneRestoreDestination(action: String, pinned: Bool, fullscreen: Bool,
                             workspace: String, monitor: String, frame: CGRect,
                             screens: [ZoneMonitor], visible: [String: [String]]) -> String? {
-    guard action == "sync", !known, !pinned, !fullscreen, screens.count > 1,
-          visible[monitor] == [workspace],
-          let physical = zonePhysicalMonitor(frame, screens: screens), physical != monitor,
+    guard action == "sync", !pinned, !fullscreen,
+          zoneWindowMonitorMismatch(workspace: workspace, monitor: monitor, frame: frame,
+                                    screens: screens, visible: visible),
+          let physical = zonePhysicalMonitor(frame, screens: screens),
           let targets = visible[physical], targets.count == 1, let target = targets.first,
           target != workspace else { return nil }
     return target

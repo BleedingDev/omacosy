@@ -484,6 +484,50 @@ func runZones(_ args: [String]) {
             area: display, layout: .half, occupied: []) == nil) // No fuzzy slot guessing.
         let legacyPlacement = try! JSONDecoder().decode(ZonePlacement.self,
             from: Data("{\"slot\":2,\"free\":false,\"maximized\":false}".utf8))
+        // A display wake can leave a known floating window owned by a
+        // workspace on the MacBook display while its frame is still on CR9.
+        // Both new and known windows must be reconciled back to the physical
+        // display once its active workspace is visible; while the topology is
+        // still catching up the mismatch is detected and geometry is skipped.
+        let wakeScreens = [
+            ZoneMonitor(name: "Built-in Retina Display", frame: CGRect(x: 0, y: 0, width: 1512, height: 982)),
+            ZoneMonitor(name: "C49RG9x", frame: CGRect(x: -1796, y: -1440, width: 5120, height: 1440))
+        ]
+        let cr9Window = CGRect(x: -516, y: -1406, width: 2560, height: 1406)
+        let builtInWindow = CGRect(x: 0, y: 34, width: 1512, height: 948)
+        precondition(zoneWindowMonitorMismatch(workspace: "1", monitor: "Built-in Retina Display",
+            frame: cr9Window, screens: wakeScreens,
+            visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]))
+        precondition(!zoneWindowMonitorMismatch(workspace: "1", monitor: "Built-in Retina Display",
+            frame: builtInWindow, screens: wakeScreens,
+            visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]))
+        precondition(!zoneWindowMonitorMismatch(workspace: "11", monitor: "C49RG9x",
+            frame: cr9Window, screens: wakeScreens,
+            visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]))
+        precondition(zoneRestoreDestination(action: "sync", pinned: false, fullscreen: false,
+            workspace: "1", monitor: "Built-in Retina Display", frame: cr9Window,
+            screens: wakeScreens, visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]) == "11")
+        // While OmniWM has not restored CR9's workspace yet, the mismatch is
+        // still detected but there is no destination to move to: leave it.
+        precondition(zoneWindowMonitorMismatch(workspace: "1", monitor: "Built-in Retina Display",
+            frame: cr9Window, screens: wakeScreens, visible: ["Built-in Retina Display": ["1"]]))
+        precondition(zoneRestoreDestination(action: "sync", pinned: false, fullscreen: false,
+            workspace: "1", monitor: "Built-in Retina Display", frame: cr9Window,
+            screens: wakeScreens, visible: ["Built-in Retina Display": ["1"]]) == nil)
+        precondition(zoneRestoreDestination(action: "sync", pinned: true, fullscreen: false,
+            workspace: "1", monitor: "Built-in Retina Display", frame: cr9Window,
+            screens: wakeScreens, visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]) == nil)
+        precondition(zoneRestoreDestination(action: "sync", pinned: false, fullscreen: true,
+            workspace: "1", monitor: "Built-in Retina Display", frame: cr9Window,
+            screens: wakeScreens, visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]) == nil)
+        precondition(zoneRestoreDestination(action: "status", pinned: false, fullscreen: false,
+            workspace: "1", monitor: "Built-in Retina Display", frame: cr9Window,
+            screens: wakeScreens, visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]) == nil)
+        // A frame split between both displays is not evidence of either one.
+        let straddling = CGRect(x: -756, y: -200, width: 1512, height: 982)
+        precondition(!zoneWindowMonitorMismatch(workspace: "1", monitor: "Built-in Retina Display",
+            frame: straddling, screens: wakeScreens,
+            visible: ["Built-in Retina Display": ["1"], "C49RG9x": ["11"]]))
         precondition(legacyPlacement.anchored == nil)
         let persistedPlacement = try! JSONDecoder().decode(ZonePlacement.self, from: JSONEncoder().encode(adopted))
         precondition(persistedPlacement == adopted)
@@ -676,14 +720,15 @@ func runZones(_ args: [String]) {
             var resizable: DarwinBoolean = false
             guard AXUIElementIsAttributeSettable(window, kAXSizeAttribute as CFString, &resizable) == .success,
                   zoneParticipates(subrole: zoneAttribute(window, kAXSubroleAttribute) as? String, resizable: resizable.boolValue, app: app),
-                  let destination = zoneRestoreDestination(action: action, known: state.windows["\(pid):\(id)"] != nil,
+                  let destination = zoneRestoreDestination(action: action,
                     pinned: pinnedIDs.contains(id), fullscreen: row["window-layout"] as? String == "macos_native_fullscreen" ||
                         zoneAttribute(window, "AXFullScreen") as? Bool != false,
                     workspace: workspace, monitor: monitor, frame: frame, screens: restoreScreens, visible: restoreVisible)
             else { continue }
             var decision = context
             decision["destination"] = destination
-            decision["reason"] = "new-window-restored-on-other-display"
+            decision["reason"] = state.windows["\(pid):\(id)"] != nil
+                ? "window-restored-on-physical-display" : "new-window-restored-on-other-display"
             let now = try zoneRows(["list-windows", "--all", "--format", format]).first { $0["window-id"] as? Int == id }
             let nowVisible = try zoneRows(workspaceArgs)
             guard zoneWindowStillEligible(id: id, pid: pid, workspace: workspace, monitor: monitor, current: now,
@@ -741,6 +786,24 @@ func runZones(_ args: [String]) {
         WindowDiagnostics.shared.record("zones.snapshot", ["pass": pass, "visible": workspaceSnapshot,
             "focused_workspace": focusedWorkspace, "focused_window": focus ?? -1,
             "screens": screenSnapshot.map { ["name": $0.name, "frame": diagnosticRect($0.frame)] }])
+        // A window whose reported workspace belongs to another monitor than
+        // the display holding its frame is mid-wake: wait for its destination
+        // workspace to become visible (restore ran above) instead of
+        // allocating it to, or teleporting it onto, the wrong display.
+        var mismatchWindowIDs = Set<Int>()
+        if action == "sync" {
+            let mismatchVisible = visibleByMonitor(visibleRows)
+            for row in rows {
+                guard let id = row["window-id"] as? Int,
+                      let workspace = row["workspace"] as? String,
+                      let monitor = row["monitor-name"] as? String,
+                      let window = axWindows[id], let frame = zoneRect(window) else { continue }
+                if zoneWindowMonitorMismatch(workspace: workspace, monitor: monitor, frame: frame,
+                                             screens: screenSnapshot, visible: mismatchVisible) {
+                    mismatchWindowIDs.insert(id)
+                }
+            }
+        }
         let primaryHeight = screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == CGMainDisplayID() })?.frame.maxY ?? 0
         // Only resizable desktop windows participate. Free windows and
         // fixed-size/system dialogs neither occupy slots nor uncenter a peer.
@@ -749,7 +812,7 @@ func runZones(_ args: [String]) {
         var placements: [String: ZonePlacement] = [:]
         for row in rows {
             guard let id = row["window-id"] as? Int, let pid = row["app-pid"] as? Int,
-                  let window = axWindows[id],
+                  let window = axWindows[id], !mismatchWindowIDs.contains(id),
                   let ws = row["workspace"] as? String, let monitor = row["monitor-name"] as? String,
                   let app = row["app-bundle-id"] as? String,
                   row["window-layout"] as? String != "macos_native_fullscreen",
@@ -777,6 +840,7 @@ func runZones(_ args: [String]) {
         var playerKeys = Set<String>(), browserKeys = Set<String>()
         for row in rows {
             guard let id = row["window-id"] as? Int, normalWindowIDs.contains(id),
+                  !mismatchWindowIDs.contains(id),
                   let pid = row["app-pid"] as? Int,
                   let ws = row["workspace"] as? String, let monitor = row["monitor-name"] as? String,
                   let app = row["app-bundle-id"] as? String else { continue }
@@ -842,6 +906,14 @@ func runZones(_ args: [String]) {
                   let monitor = row["monitor-name"] as? String else { continue }
             let key = "\(pid):\(id)"
             liveKeys.insert(key)
+            if mismatchWindowIDs.contains(id) {
+                WindowDiagnostics.shared.record("geometry.skip", ["pass": pass, "action": action,
+                    "id": id, "pid": pid, "workspace": workspace, "monitor": monitor,
+                    "reason": "awaiting-monitor-restore"])
+                report.append(["id": id, "monitor": monitor, "workspace": workspace,
+                               "status": "awaiting-monitor-restore"])
+                continue
+            }
             guard visible.contains(workspace),
                   let screen = screens.first(where: { $0.localizedName == monitor }),
                   monitor.contains("C49RG9") || monitor.lowercased().contains("built-in") else { continue }
