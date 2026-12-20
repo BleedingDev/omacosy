@@ -3,6 +3,7 @@
 import AppKit
 import ApplicationServices
 import Darwin
+import CryptoKit
 
 @_silgen_name("_AXUIElementGetWindow")
 private func zoneWindowID(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -41,7 +42,50 @@ private enum ZoneLayout: String, Codable, CaseIterable {
     var next: ZoneLayout { self == .half ? .thirds : self == .thirds ? .quarters : .half }
 }
 
+// OmniWM raw workspace names (2 vs 12) encode display ownership. Keep
+// separate sessions when docked and undocked, independent of boot-local IDs.
+private struct ZoneHome: Codable {
+    let id: Int
+    let title: String
+    let workspace: String
+    let monitor: String
+    var placement: ZonePlacement?
+}
+
+private struct ZoneSession: Codable {
+    var process: String
+    var live: [ZoneHome]
+    var pending: [ZoneHome] = []
+    var deadline: TimeInterval = 0
+
+    mutating func match(_ windows: [ZoneHome], process next: String, now: TimeInterval) -> [Int: ZoneHome] {
+        if process != next {
+            pending = live.sorted { $0.id < $1.id }
+            live = []
+            process = next
+            // Allow a launch burst, not unrelated windows opened later.
+            deadline = now + 15
+        }
+        if now > deadline { pending = [] }
+        var matches: [Int: ZoneHome] = [:]
+        let fresh = windows.filter { w in !live.contains { $0.id == w.id } }.sorted { $0.id < $1.id }
+        // Reserve exact titles first. Loading pages and duplicate titles
+        // consume remaining positions in creation order, never IPC order.
+        for w in fresh where !w.title.isEmpty {
+            if let i = pending.firstIndex(where: { $0.title == w.title }) {
+                matches[w.id] = pending.remove(at: i)
+            }
+        }
+        for w in fresh where matches[w.id] == nil && !pending.isEmpty {
+            matches[w.id] = pending.removeFirst()
+        }
+        live = windows
+        return matches
+    }
+}
+
 private struct ZoneState: Codable {
+    var sessions: [String: ZoneSession]?
     var boot: String
     var thirds = false // Legacy default retained when migrating existing state.
     var layouts: [String: ZoneLayout]?
@@ -444,6 +488,18 @@ func runZones(_ args: [String]) {
         // A floating dialog must not turn a centered lone browser into a
         // two-column layout, including dialogs advertising AXStandardWindow.
         let area = CGRect(x: -1796, y: -1406, width: 5120, height: 1406)
+        func home(_ id: Int, _ title: String, _ ws: String) -> ZoneHome {
+            ZoneHome(id: id, title: title, workspace: ws, monitor: ws == "11" ? "CR9" : "Laptop")
+        }
+        var session = ZoneSession(process: "old", live: [home(1,"A","11"), home(2,"B","2"), home(3,"C","5")])
+        let burst = [home(9,"A","2"), home(8,"loading","2")]
+        let matches = session.match(burst, process: "new", now: 0)
+        precondition(matches[9]?.workspace == "11" && matches[8]?.workspace == "2")
+        let later = burst + [home(10,"C","2")]
+        precondition(session.match(later, process: "new", now: 1)[10]?.workspace == "5")
+        precondition(session.match(later, process: "new", now: 2).isEmpty)
+        precondition(session.match(burst, process: "again", now: 3).count == 2)
+        precondition(session.match(later, process: "again", now: 30).isEmpty)
         let browser = zoneParticipates(subrole: kAXStandardWindowSubrole, resizable: true, app: "com.microsoft.edgemac")
         precondition(browser)
         for (role, resizable, app, free) in [
@@ -706,6 +762,66 @@ func runZones(_ args: [String]) {
         }
         let restoreScreens = monitorSnapshot()
         let restoreVisible = visibleByMonitor(visibleRows)
+        var restored = Set<Int>()
+        var sessionKeys: [Int: String] = [:]
+        if action == "sync", zoneOmniwmActive(), !restoreScreens.isEmpty,
+           restoreScreens.map({ $0.name }).sorted() == restoreVisible.keys.sorted() {
+            let topology = restoreVisible.keys.sorted().joined(separator: "|")
+            var groups: [String: [ZoneHome]] = [:]
+            var processes: [String: String] = [:]
+            for row in rows {
+                guard let id = row["window-id"] as? Int, let pid = row["app-pid"] as? Int,
+                      let app = row["app-bundle-id"] as? String, !app.isEmpty, app != zonePlayer,
+                      let ws = row["workspace"] as? String, !ws.isEmpty,
+                      let monitor = row["monitor-name"] as? String, restoreVisible[monitor] != nil,
+                      !pinnedIDs.contains(id), let w = axWindows[id],
+                      row["window-layout"] as? String != "macos_native_fullscreen",
+                      let launched = NSRunningApplication(processIdentifier: pid_t(pid))?.launchDate else { continue }
+                var resizable: DarwinBoolean = false
+                guard AXUIElementIsAttributeSettable(w, kAXSizeAttribute as CFString, &resizable) == .success,
+                      zoneParticipates(subrole: zoneAttribute(w, kAXSubroleAttribute) as? String,
+                                       resizable: resizable.boolValue, app: app) else { continue }
+                let key = topology + "|" + app
+                let title = row["window-title"] as? String ?? ""
+                let digest = title.isEmpty ? "" : Data(SHA256.hash(data: Data(title.utf8))).base64EncodedString()
+                groups[key, default: []].append(ZoneHome(id: id, title: digest, workspace: ws, monitor: monitor,
+                    placement: state.windows["\(pid):\(id)"]))
+                processes[key] = "\(pid):\(launched.timeIntervalSince1970)"
+                sessionKeys[id] = key
+            }
+            var sessions = state.sessions ?? [:]
+            var destinations: [String: String] = [:]
+            for (key, windows) in groups {
+                guard let process = processes[key] else { continue }
+                var session = sessions[key] ?? ZoneSession(process: process, live: [])
+                let matches = session.match(windows, process: process, now: Date().timeIntervalSince1970)
+                for (id, home) in matches {
+                    guard let current = windows.first(where: { $0.id == id }), let w = axWindows[id],
+                          let pid = rows.first(where: { $0["window-id"] as? Int == id })?["app-pid"] as? Int else { continue }
+                    if destinations.isEmpty {
+                        for ws in try zoneOmniPayload("workspaces")["workspaces"] as? [[String: Any]] ?? [] {
+                            if let name = ws["rawName"] as? String, let display = ws["display"] as? [String: Any] {
+                                destinations[name] = display["name"] as? String
+                            }
+                        }
+                    }
+                    guard destinations[home.workspace] == home.monitor, monitorSnapshot() == restoreScreens else { return }
+                    if current.workspace != home.workspace {
+                        let latest = try zoneOmniWindows(useCache: false).map(zoneOmniRow).first { $0["window-id"] as? Int == id }
+                        guard zoneWindowStillEligible(id: id, pid: pid, workspace: current.workspace, monitor: current.monitor,
+                            current: latest, fullscreen: zoneAttribute(w, "AXFullScreen") as? Bool,
+                            minimized: zoneAttribute(w, kAXMinimizedAttribute) as? Bool) else { return }
+                        _ = try zoneOmniMove(windowID: id, destination: home.workspace)
+                        rows = try zoneOmniWindows().map(zoneOmniRow)
+                        guard rows.contains(where: { $0["window-id"] as? Int == id && $0["workspace"] as? String == home.workspace }) else { return }
+                    }
+                    if let placement = home.placement { state.windows["\(pid):\(id)"] = placement }
+                    restored.insert(id)
+                }
+                sessions[key] = session
+            }
+            state.sessions = sessions
+        }
         var reconciled = false
         for row in rows {
             guard let id = row["window-id"] as? Int, let pid = row["app-pid"] as? Int,
@@ -725,6 +841,7 @@ func runZones(_ args: [String]) {
                         zoneAttribute(window, "AXFullScreen") as? Bool != false,
                     workspace: workspace, monitor: monitor, frame: frame, screens: restoreScreens, visible: restoreVisible)
             else { continue }
+            guard !restored.contains(id) else { continue }
             var decision = context
             decision["destination"] = destination
             decision["reason"] = state.windows["\(pid):\(id)"] != nil
@@ -1023,6 +1140,15 @@ func runZones(_ args: [String]) {
                            "target": [target.minX, target.minY, target.width, target.height],
                            "actual": [actual.minX, actual.minY, actual.width, actual.height],
                            "matches": zoneSame(actual, target), "constrained": constrained])
+        }
+        for row in rows {
+            guard let id = row["window-id"] as? Int, let key = sessionKeys[id],
+                  let pid = row["app-pid"] as? Int, let ws = row["workspace"] as? String,
+                  let monitor = row["monitor-name"] as? String,
+                  let index = state.sessions?[key]?.live.firstIndex(where: { $0.id == id }),
+                  let old = state.sessions?[key]?.live[index] else { continue }
+            state.sessions?[key]?.live[index] = ZoneHome(id: id, title: old.title, workspace: ws,
+                monitor: monitor, placement: state.windows["\(pid):\(id)"])
         }
         state.windows = state.windows.filter { liveKeys.contains($0.key) }
         WindowDiagnostics.shared.record("zones.end", ["pass": pass, "changed": changed, "failed": failed])
