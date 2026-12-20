@@ -63,7 +63,54 @@ stop_aerospace_world() {
   osascript -e 'quit app "AeroSpace"' 2>/dev/null || true
 }
 
+domain="gui/$(id -u)"
+label=com.omacosy.omniwm-login
+plist="$HOME/Library/LaunchAgents/$label.plist"
+
+remove_login() {
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    launchctl bootout "$domain/$label" || return 1
+  fi
+  rm -f "$plist"
+}
+
+install_login() {
+  mkdir -p "${plist%/*}" || return 1
+  remove_login || return 1
+  plutil -create xml1 "$plist" &&
+    plutil -insert Label -string "$label" "$plist" &&
+    plutil -insert ProgramArguments -array "$plist" &&
+    plutil -insert ProgramArguments.0 -string "$HOME/.local/bin/omacosy-wm-switch" "$plist" &&
+    plutil -insert ProgramArguments.1 -string login "$plist" &&
+    plutil -insert RunAtLoad -bool YES "$plist" &&
+    launchctl bootstrap "$domain" "$plist" || return 1
+  osascript -e 'tell application "System Events"
+    if exists login item "AeroSpace" then delete login item "AeroSpace"
+    if exists login item "OmniWM" then delete login item "OmniWM"
+  end tell' >/dev/null
+}
+
 case "${1:-}" in
+login)
+  # A successful open can precede a Gatekeeper kill. Only IPC proves readiness.
+  # Stop after login so an intentional quit stays a quit.
+  for delay in 1 2 4 8 15 30 60; do
+    pgrep -x -u "$UID" AeroSpace >/dev/null && exit 0
+    if "$HOME/.local/bin/omacosy-omni" active >/dev/null 2>&1; then
+      exit 0
+    fi
+    if ! pgrep -x -u "$UID" OmniWM >/dev/null && spctl --assess /Applications/OmniWM.app; then
+      open -g /Applications/OmniWM.app
+    fi
+    sleep "$delay"
+  done
+  "$HOME/.local/bin/omacosy-omni" active >/dev/null || {
+    logger -t omacosy 'OmniWM did not answer after login; check Gatekeeper and app permissions'
+    exit 1
+  }
+  ;;
+install-login) install_login ;;
+remove-login) remove_login ;;
 omniwm)
   # the OmniWM option installs itself on first use — the default
   # install stays AeroSpace-only and nobody downloads a second WM
@@ -77,6 +124,7 @@ omniwm)
       || echo "brew-cask omniwm" >> "$STATE_DIR/manifest"
   fi
   if ! pgrep -x AeroSpace >/dev/null && "$HOME/.local/bin/omacosy-omni" active >/dev/null 2>&1; then
+    install_login || exit 1
     log "OmniWM is already your window manager."
     exit 0
   fi
@@ -167,13 +215,7 @@ PYSTATE
   # so the copy above needs a real restart and not just a bootstrap
   launchctl load "$HOME/Library/LaunchAgents/com.omacosy.gesture.plist" 2>/dev/null || true
   launchctl kickstart -k "gui/$(id -u)/com.omacosy.gesture" 2>/dev/null || true
-  # ...and at LOGIN: the first reboot of the OmniWM era booted straight
-  # back into AeroSpace because only the login item decides who owns the
-  # session at boot — the switch has to move it too
-  osascript -e 'tell application "System Events"
-    if exists login item "AeroSpace" then delete login item "AeroSpace"
-    if not (exists login item "OmniWM") then make new login item at end with properties {path:"/Applications/OmniWM.app", hidden:false}
-  end tell' >/dev/null 2>&1 || true
+  install_login || exit 1
   log "OmniWM is your window manager."
   log "Way back any time: omacosy-wm-switch aerospace"
   ;;
@@ -184,6 +226,7 @@ aerospace)
     log "Installing AeroSpace (first use of the aerospace option)"
     brew install --cask nikitabobko/tap/aerospace || { log "install failed"; exit 1; }
   fi
+  remove_login || exit 1
   log "Stopping OmniWM, starting the AeroSpace world"
   osascript -e 'tell application "System Events"
     if exists login item "OmniWM" then delete login item "OmniWM"

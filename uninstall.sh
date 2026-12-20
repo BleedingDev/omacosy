@@ -34,6 +34,7 @@ backup "$REPO_DIR/config/apps.local.conf" apps.local.conf
 # whichever of the two is running (the OmniWM trial branch may have
 # either live; pkill backstops OmniWM's quit handler).
 log "Stopping AeroSpace/OmniWM, the bar, borders"
+"$REPO_DIR/bin/omacosy-wm-switch" remove-login || exit 1
 # omacosy's own permission entries go while the bundles still exist:
 # tccutil finds a bundle only through the app it names
 for id in com.omacosy.bar com.omacosy.gesture com.omacosy.ffm; do

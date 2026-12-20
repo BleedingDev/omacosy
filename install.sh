@@ -74,15 +74,14 @@ esac
 
 # The window manager this machine runs. A re-run must keep it: starting
 # AeroSpace beside OmniWM leaves two managers tiling the same windows.
-# OmniWM answering its socket covers a running session; the login item,
-# which omacosy-wm-switch moves on a confirmed switch, covers the rest.
-# A flag overrides both, and the login item then keeps it for re-runs.
+# Keep the selected manager even while it is down; migrate old login items.
 WM=aerospace
 if [ -n "$WM_FLAG" ]; then
   WM=$WM_FLAG
   log "Window manager: $WM (from the command line)"
 elif [ -d /Applications/OmniWM.app ]; then
-  if "$HOME/.local/bin/omacosy-omni" active >/dev/null 2>&1 \
+  if [ -f "$HOME/Library/LaunchAgents/com.omacosy.omniwm-login.plist" ] \
+     || "$HOME/.local/bin/omacosy-omni" active >/dev/null 2>&1 \
      || osascript -e 'tell application "System Events" to exists login item "OmniWM"' 2>/dev/null | grep -qx true; then
     WM=omniwm
     log "OmniWM is this machine's window manager: keeping it"
@@ -781,16 +780,13 @@ elif [ "$WM" = aerospace ] && pgrep -x OmniWM >/dev/null; then
     || log "WARNING: still on OmniWM; retry with: omacosy-wm-switch aerospace"
 elif [ "$WM" = omniwm ]; then
   log "Starting OmniWM (switch to AeroSpace with: omacosy-wm-switch aerospace)"
-  open -a OmniWM || log "WARNING: OmniWM is not installed; see the brew bundle output above"
-  # the login item starts OmniWM at login and marks it as the choice
-  osascript -e 'tell application "System Events"
-    if not (exists login item "OmniWM") then make new login item at end with properties {path:"/Applications/OmniWM.app", hidden:false}
-  end tell' >/dev/null 2>&1 || true
+  "$HOME/.local/bin/omacosy-wm-switch" install-login || exit 1
   # karabiner.json was copied from the repo above, which dropped the
   # rules for the chords that run commands: OmniWM's hotkeys cannot
   "$HOME/.local/bin/omacosy-karabiner-omniwm" install >/dev/null 2>&1 \
     || log "WARNING: could not restore the OmniWM chords; run: omacosy-karabiner-omniwm install"
 else
+  "$HOME/.local/bin/omacosy-wm-switch" remove-login || exit 1
   log "Starting AeroSpace (switch to OmniWM with: omacosy-wm-switch omniwm)"
   open -a AeroSpace || log "WARNING: AeroSpace is not installed; see the brew bundle output above"
   sleep 1
