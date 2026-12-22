@@ -396,6 +396,19 @@ private typealias ZoneMember = (key: String, slot: Int, id: Int, persisted: Bool
 // next sync cannot flip the plan back.
 private func zoneAreaSlots(_ members: [ZoneMember], players: Set<String>, browsers: Set<String>,
                            slots: Int, moving: (key: String, slot: Int)?) -> (slots: [String: Int], rows: [String: Int]) {
+    var members = members
+    // Reserve the middle before choosing a player stack column. Keep the
+    // current browser stable across focus changes and window enumeration.
+    if slots == 3, let browser = members.filter({ browsers.contains($0.key) }).min(by: {
+        let left = $0.persisted && $0.slot == 1, right = $1.persisted && $1.slot == 1
+        return left == right ? $0.id < $1.id : left
+    }) {
+        let centered = normalizedSlots(members, slots: slots, moving: (browser.key, 1))
+        for i in members.indices {
+            members[i].slot = centered[members[i].key]!
+            members[i].persisted = true
+        }
+    }
     let stack = members.filter { players.contains($0.key) }.sorted { $0.id < $1.id }
     guard stack.count >= 2, slots > 0 else { return (normalizedSlots(members, slots: slots, moving: moving), [:]) }
     let column = zoneStackColumn(browserSlots: Set(members.filter { browsers.contains($0.key) }.map {
@@ -644,13 +657,19 @@ func runZones(_ args: [String]) {
         let odd = CGRect(x: 0, y: 34, width: 1280, height: 1406)
         precondition(zoneStackRow(odd, row: 0, count: 2).maxY == zoneStackRow(odd, row: 1, count: 2).minY)
         precondition(zoneStackRow(odd, row: 1, count: 2).maxY == odd.maxY)
-        // A browser already in the right column keeps it; the stack moves left of it.
+        let recovered = zoneAreaSlots([
+            (key: "edge", slot: 2, id: 1, persisted: true, preferred: 1),
+            (key: "other", slot: 0, id: 2, persisted: true, preferred: 1),
+            (key: "iina", slot: 1, id: 3, persisted: true, preferred: 0)
+        ], players: ["iina"], browsers: ["edge", "other"], slots: 3, moving: nil)
+        precondition(recovered.slots == ["edge": 1, "other": 0, "iina": 2])
+        // A stale browser slot must not push the player stack into the middle.
         let rightBrowser = zoneAreaSlots([
             (key: "edge", slot: 2, id: 1, persisted: true, preferred: 1),
             (key: "iina-a", slot: 2, id: 2, persisted: true, preferred: 0),
             (key: "iina-b", slot: 2, id: 3, persisted: true, preferred: 0)
         ], players: ["iina-a", "iina-b"], browsers: ["edge"], slots: 3, moving: nil)
-        precondition(rightBrowser.slots == ["edge": 2, "iina-a": 1, "iina-b": 1])
+        precondition(rightBrowser.slots == ["edge": 1, "iina-a": 2, "iina-b": 2])
         // Moves of stacked players or into the stack column do not flip the plan.
         for move in [(key: "iina-a", slot: 0), (key: "ghostty", slot: 2)] {
             let held = zoneAreaSlots([
@@ -968,7 +987,7 @@ func runZones(_ args: [String]) {
             let area = monitor + ":" + ws
             areaSlots[area] = monitor.contains("C49RG9") ? layout.slots : min(4, max(1, windowCounts[area] ?? 1))
             if monitor.contains("C49RG9"), app == zonePlayer { playerKeys.insert(key) }
-            if zoneBrowsers.contains(app) { browserKeys.insert(key) }
+            if monitor.contains("C49RG9"), zoneBrowsers.contains(app) { browserKeys.insert(key) }
             membersByArea[area, default: []].append(
                 (key: key, slot: placement.slot, id: id,
                  persisted: state.windows[key] != nil, preferred: preferred))
