@@ -1086,7 +1086,7 @@ func runZones(_ args: [String]) {
             // Aspect-constrained windows (video players) never reach the full
             // zone size; once a known window sits at the constrained fit of
             // its target, rewriting it every sync just churns AX writes.
-            let settledConstrained = state.windows[key] != nil && actualNow.map { actual in
+            let settledConstrained = !browserKeys.contains(key) && state.windows[key] != nil && actualNow.map { actual in
                 !zoneSame(actual, target)
                     && actual.width <= target.width + 1 && actual.height <= target.height + 1
                     && zoneConstrainedFrame(target, size: actual.size).map { zoneSame(actual, $0) } == true
